@@ -1,0 +1,21 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock
+
+# Node / pnpm / Vite
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.pnpm-store/
+
+# Tauri / OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Local BEAM runtime state
+identity.json
+state.json
+downloads/

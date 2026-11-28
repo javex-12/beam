@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/beam-core",
+    "apps/beam-desktop/src-tauri",
+]

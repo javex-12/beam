@@ -1,0 +1,31 @@
+[package]
+name = "beam-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core networking, Ed25519 pairing, tri-path discovery, multi-stream QUIC transfer, and HTTP range streaming engine for BEAM"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = "0.13"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+mdns-sd = "0.11"
+axum = "0.7"
+tokio-util = { version = "0.7", features = ["io"] }
+thiserror = "2"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+local-ip-address = "0.6"
+mime_guess = "2"
+
+[dev-dependencies]
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

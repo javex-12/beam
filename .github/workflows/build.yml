@@ -21,15 +21,12 @@ jobs:
           - os: windows-latest
             label: windows-x64
             artifact: BEAM-windows-x64
-            bundles: ""
           - os: macos-latest
             label: macos-arm64
             artifact: BEAM-macos-arm64
-            bundles: ""
           - os: ubuntu-22.04
             label: linux-x64
             artifact: BEAM-linux-x64
-            bundles: "--bundles deb,appimage"
     steps:
       - uses: actions/checkout@v4
 
@@ -64,12 +61,20 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: cargo test -p beam-core --lib
 
-      - name: Build the app and installers
-        uses: tauri-apps/tauri-action@v0
-        with:
-          projectPath: apps/beam-desktop
-          # Unsigned builds: the OS may warn that the developer is unidentified.
-          args: ${{ matrix.bundles }}
+      - name: Typecheck and build the web UI
+        working-directory: apps/beam-desktop
+        run: pnpm build
+
+      # Compiles the Rust side only, so a compile error is reported separately
+      # from a packaging error.
+      - name: Compile the app
+        working-directory: apps/beam-desktop
+        run: pnpm tauri build --no-bundle
+
+      # Linux bundles deb + rpm + AppImage; Windows msi + nsis; macOS app + dmg.
+      - name: Package installers
+        working-directory: apps/beam-desktop
+        run: pnpm tauri build
 
       - uses: actions/upload-artifact@v4
         with:
@@ -81,4 +86,5 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/dmg/*.dmg
             target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
             target/release/bundle/appimage/*.AppImage

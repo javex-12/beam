@@ -163,20 +163,33 @@ jobs:
 
       # A debug APK is signed with the throwaway debug key, so it installs directly
       # for testing. Release/signed builds come with a keystore in a later step.
+      # Maven Central rate-limits shared runner IPs (HTTP 429), so a dependency
+      # resolution failure is retried instead of failing the whole build.
       - name: Build the debug APK
         shell: bash
         working-directory: apps/beam-desktop
         run: |
           set -o pipefail
-          if pnpm tauri android build --debug --apk --target aarch64 2>&1 | tee /tmp/android-build.log; then
-            exit 0
-          else
+          status=1
+          for attempt in 1 2 3; do
+            echo "Android build attempt $attempt"
+            if pnpm tauri android build --debug --apk --target aarch64 2>&1 | tee /tmp/android-build.log; then
+              status=0
+              break
+            fi
             status=$?
+            if ! grep -qE "(429|Could not resolve all artifacts|Could not GET)" /tmp/android-build.log; then
+              echo "Not a dependency-resolution failure; not retrying"
+              break
+            fi
+            sleep 20
+          done
+          if [ "$status" -ne 0 ]; then
             msg=$(tail -n 60 /tmp/android-build.log | tr '\r' ' ' | sed 's/%/%25/g' \
               | awk 'BEGIN { ORS = "" } { if (NR > 1) printf "%s%s", "%", "0A"; printf "%s", $0 }')
             echo "::error title=android build failed::$msg" || true
-            exit $status
           fi
+          exit "$status"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -66,9 +66,22 @@ jobs:
         run: pnpm build
 
       # Linux bundles deb + rpm + AppImage; Windows msi + nsis; macOS app + dmg.
+      # The tail of the build output is published as a job annotation so the
+      # failure reason is visible without downloading the full log.
       - name: Build the app and installers
+        shell: bash
         working-directory: apps/beam-desktop
-        run: pnpm tauri build
+        run: |
+          set -o pipefail
+          if pnpm tauri build 2>&1 | tee /tmp/tauri-build.log; then
+            exit 0
+          else
+            status=$?
+            msg=$(tail -n 30 /tmp/tauri-build.log | tr '\r' ' ' | sed 's/%/%25/g' \
+              | awk 'BEGIN { ORS = "" } { if (NR > 1) printf "%%0A"; printf "%%s", $0 }')
+            echo "::error title=tauri build failed::$msg" || true
+            exit $status
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

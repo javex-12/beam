@@ -1,19 +1,25 @@
 mod windows_shell;
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use beam_core::link::LinkStatus;
 use beam_core::storage::{SharedFolder, TransferRecord, TrustedPeer};
 use beam_core::transport::BeamEvent;
 use beam_core::BeamEngine;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::FsExt;
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::RwLock;
+
+#[cfg(desktop)]
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+#[cfg(desktop)]
+use tauri::menu::{Menu, MenuItem};
+#[cfg(desktop)]
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Debug, Parser)]
 #[command(name = "beam-desktop", about = "BEAM — Zero-Friction Device Bridge")]
@@ -149,6 +155,70 @@ async fn send_files(
     Ok(results)
 }
 
+/// Opens the platform file picker and hands back paths the transfer engine can read.
+///
+/// Android and iOS return `content://` / `file://` URIs rather than paths, so anything
+/// that is not a plain path is streamed into the app cache first.
+#[tauri::command]
+async fn pick_files(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let dialog_handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog_handle.dialog().file().blocking_pick_files()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .unwrap_or_default();
+
+    let mut paths = Vec::new();
+    for file in picked {
+        if let Some(path) = file.as_path() {
+            paths.push(path.to_string_lossy().to_string());
+            continue;
+        }
+
+        let mut options = tauri_plugin_fs::OpenOptions::new();
+        options.read(true);
+        let mut source = app
+            .fs()
+            .open(file.clone(), options)
+            .map_err(|e| e.to_string())?;
+
+        let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+        let destination = cache_dir.join(format!(
+            "beam-upload-{}-{}",
+            now_nanos(),
+            file_name_of(&file)
+        ));
+        let mut target = std::fs::File::create(&destination).map_err(|e| e.to_string())?;
+        std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())?;
+        paths.push(destination.to_string_lossy().to_string());
+    }
+    Ok(paths)
+}
+
+fn file_name_of(file: &tauri_plugin_dialog::FilePath) -> String {
+    use tauri_plugin_dialog::FilePath;
+    let raw = match file {
+        FilePath::Path(path) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string()),
+        FilePath::Url(url) => url
+            .path_segments()
+            .and_then(|mut segments| segments.next_back())
+            .map(|segment| segment.to_string()),
+    };
+    raw.filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "upload.bin".to_string())
+}
+
+fn now_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0)
+}
+
 #[tauri::command]
 async fn send_clipboard_text(
     state: State<'_, AppState>,
@@ -163,56 +233,111 @@ async fn send_clipboard_text(
 }
 
 #[tauri::command]
-async fn send_current_clipboard(state: State<'_, AppState>, peer_id: String) -> Result<String, String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    if let Ok(text) = cb.get_text() {
-        if !text.trim().is_empty() {
+#[allow(unreachable_code)]
+async fn send_current_clipboard(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    peer_id: String,
+) -> Result<String, String> {
+    #[cfg(desktop)]
+    {
+        let _ = &app;
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        if let Ok(text) = cb.get_text() {
+            if !text.trim().is_empty() {
+                state
+                    .engine
+                    .send_clipboard(&peer_id, "text".into(), Some(text.clone()), None)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(text);
+            }
+        }
+        if let Ok(img) = cb.get_image() {
+            let rgba = image::RgbaImage::from_raw(
+                img.width as u32,
+                img.height as u32,
+                img.bytes.into_owned(),
+            )
+            .ok_or_else(|| "Invalid clipboard image buffer".to_string())?;
+            let mut png_bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            let b64 = STANDARD.encode(&png_bytes);
             state
                 .engine
-                .send_clipboard(&peer_id, "text".into(), Some(text.clone()), None)
+                .send_clipboard(&peer_id, "image".into(), None, Some(b64))
                 .await
                 .map_err(|e| e.to_string())?;
-            return Ok(text);
+            return Ok("[Image beamed from clipboard]".into());
         }
+        return Err("Clipboard is empty".into());
     }
-    if let Ok(img) = cb.get_image() {
-        let rgba = image::RgbaImage::from_raw(
-            img.width as u32,
-            img.height as u32,
-            img.bytes.into_owned(),
-        )
-        .ok_or_else(|| "Invalid clipboard image buffer".to_string())?;
-        let mut png_bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(rgba)
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
-        let b64 = STANDARD.encode(&png_bytes);
+
+    #[cfg(mobile)]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+
+        let text = app
+            .clipboard()
+            .read_text()
+            .map_err(|_| "Clipboard is empty".to_string())?;
+        if text.trim().is_empty() {
+            return Err("Clipboard is empty".into());
+        }
         state
             .engine
-            .send_clipboard(&peer_id, "image".into(), None, Some(b64))
+            .send_clipboard(&peer_id, "text".into(), Some(text.clone()), None)
             .await
             .map_err(|e| e.to_string())?;
-        return Ok("[Image beamed from clipboard]".into());
+        return Ok(text);
     }
-    Err("Clipboard is empty".into())
+
+    Err("Clipboard sharing is not available on this platform".into())
 }
 
 #[tauri::command]
-async fn copy_to_clipboard(text: Option<String>, image_png_b64: Option<String>) -> Result<(), String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    if let Some(t) = text {
-        cb.set_text(t).map_err(|e| e.to_string())?;
-    } else if let Some(b64) = image_png_b64 {
-        let bytes = STANDARD.decode(b64).map_err(|e| e.to_string())?;
-        let dyn_img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-        let rgba = dyn_img.to_rgba8();
-        let img_data = arboard::ImageData {
-            width: rgba.width() as usize,
-            height: rgba.height() as usize,
-            bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-        };
-        cb.set_image(img_data).map_err(|e| e.to_string())?;
+#[allow(unreachable_code)]
+async fn copy_to_clipboard(
+    app: tauri::AppHandle,
+    text: Option<String>,
+    image_png_b64: Option<String>,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let _ = &app;
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        if let Some(t) = text {
+            cb.set_text(t).map_err(|e| e.to_string())?;
+        } else if let Some(b64) = image_png_b64 {
+            let bytes = STANDARD.decode(b64).map_err(|e| e.to_string())?;
+            let dyn_img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+            let rgba = dyn_img.to_rgba8();
+            let img_data = arboard::ImageData {
+                width: rgba.width() as usize,
+                height: rgba.height() as usize,
+                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+            };
+            cb.set_image(img_data).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
     }
+
+    #[cfg(mobile)]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+
+        let _ = &image_png_b64;
+        if let Some(t) = text {
+            app.clipboard()
+                .write_text(t)
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        return Err("Only text can be copied on this device".into());
+    }
+
     Ok(())
 }
 
@@ -301,85 +426,99 @@ fn set_context_menu_enabled(enabled: bool) -> Result<bool, String> {
     Ok(windows_shell::is_context_menu_registered())
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt::init();
-    let args = CliArgs::parse();
-
-    let default_data_dir = dirs_data_dir(args.port);
-    let data_dir = args.data_dir.unwrap_or(default_data_dir);
-    let downloads_dir = data_dir.join("downloads");
-    let media_port = if args.media_port == 0 {
-        args.port.saturating_add(100)
+    // Android hands the process its own argv, which clap would reject.
+    let args = if cfg!(mobile) {
+        CliArgs::parse_from(["beam-desktop"])
     } else {
-        args.media_port
+        CliArgs::parse()
     };
 
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    let engine = rt
-        .block_on(BeamEngine::start(
-            data_dir,
-            downloads_dir,
-            args.port,
-            media_port,
-            args.name,
-        ))
-        .expect("Failed to start BeamEngine");
-    let engine = Arc::new(engine);
-
-    let initial_daemon = rt.block_on(async {
-        engine.ctx.store.lock().await.state.daemon_enabled
-    });
-    let daemon_enabled = Arc::new(RwLock::new(initial_daemon));
-
-    let engine_events = engine.clone();
-    let daemon_for_window = daemon_enabled.clone();
-    let initial_send = args.send.clone();
-
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .manage(AppState {
-            engine: engine.clone(),
-            daemon_enabled,
-        })
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init());
+
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+
+    builder
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            // System Tray
-            let open_item = MenuItem::with_id(app, "open", "Open BEAM", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit BEAM", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            // The data directory lives in the platform sandbox, which is only known
+            // once the app handle exists — so the engine starts here, not before.
+            let data_dir = args
+                .data_dir
+                .clone()
+                .unwrap_or_else(|| default_data_dir(&app_handle, args.port));
+            let downloads_dir = data_dir.join("downloads");
+            let media_port = if args.media_port == 0 {
+                args.port.saturating_add(100)
+            } else {
+                args.media_port
+            };
 
-            let _tray = TrayIconBuilder::new()
-                .menu(&tray_menu)
-                .tooltip("BEAM — Always-Ready Device Bridge")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
+            let engine = tauri::async_runtime::block_on(BeamEngine::start(
+                data_dir,
+                downloads_dir,
+                args.port,
+                media_port,
+                args.name.clone(),
+            ))
+            .expect("Failed to start BeamEngine");
+            let engine = Arc::new(engine);
+
+            let initial_daemon = tauri::async_runtime::block_on(async {
+                engine.ctx.store.lock().await.state.daemon_enabled
+            });
+
+            app.manage(AppState {
+                engine: engine.clone(),
+                daemon_enabled: Arc::new(RwLock::new(initial_daemon)),
+            });
+
+            // System Tray — there is no tray on mobile.
+            #[cfg(desktop)]
+            {
+                let open_item = MenuItem::with_id(app, "open", "Open BEAM", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit BEAM", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+
+                let _tray = TrayIconBuilder::new()
+                    .menu(&tray_menu)
+                    .tooltip("BEAM — Always-Ready Device Bridge")
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "open" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
                         }
-                    }
-                    "quit" => {
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        ..
-                    } = event
-                    {
-                        if let Some(win) = tray.app_handle().get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
+                        "quit" => {
+                            app.exit(0);
                         }
-                    }
-                })
-                .build(app)?;
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            ..
+                        } = event
+                        {
+                            if let Some(win) = tray.app_handle().get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    })
+                    .build(app)?;
+            }
 
             // Forward BeamEvents to React frontend & show native toast notifications on receive
-            let mut rx = engine_events.subscribe_events();
+            let mut rx = engine.subscribe_events();
             let handle_ev = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(ev) = rx.recv().await {
@@ -415,7 +554,7 @@ pub fn run() {
 
             // Link supervision lives in beam-core: single-flight dials, jittered backoff,
             // and duplicate-link resolution. The UI only mirrors its state.
-            let mut link_rx = engine_events.subscribe_links();
+            let mut link_rx = engine.subscribe_links();
             let handle_link = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(status) = link_rx.recv().await {
@@ -423,7 +562,7 @@ pub fn run() {
                 }
             });
 
-            if let Some(send_path) = initial_send {
+            if let Some(send_path) = args.send.clone() {
                 let handle_send = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -436,12 +575,23 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(move |window, event| {
+        .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let daemon = daemon_for_window.try_read().map(|g| *g).unwrap_or(true);
-                if daemon {
-                    api.prevent_close();
-                    let _ = window.hide();
+                #[cfg(desktop)]
+                {
+                    // Closing the window keeps the daemon listening; quitting does not.
+                    let daemon = window
+                        .try_state::<AppState>()
+                        .and_then(|state| state.daemon_enabled.try_read().ok().map(|guard| *guard))
+                        .unwrap_or(true);
+                    if daemon {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+                #[cfg(mobile)]
+                {
+                    let _ = (api, window);
                 }
             }
         })
@@ -453,6 +603,7 @@ pub fn run() {
             list_link_statuses,
             reconnect_peer,
             send_files,
+            pick_files,
             send_clipboard_text,
             send_current_clipboard,
             copy_to_clipboard,
@@ -470,10 +621,29 @@ pub fn run() {
         .expect("error while running BEAM desktop");
 }
 
-fn dirs_data_dir(port: u16) -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
+fn default_data_dir(app: &tauri::AppHandle, port: u16) -> PathBuf {
+    #[cfg(mobile)]
+    {
+        let base = app
+            .path()
+            .app_local_data_dir()
+            .unwrap_or_else(|_| PathBuf::from("."));
+        return data_subdir(&base, port);
+    }
+
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        let base = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .ok()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        data_subdir(&base, port)
+    }
+}
+
+fn data_subdir(base: &Path, port: u16) -> PathBuf {
     if port == 49152 {
         base.join("BEAM")
     } else {

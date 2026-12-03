@@ -95,3 +95,87 @@ jobs:
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
             target/release/bundle/appimage/*.AppImage
+
+  android:
+    name: android-apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/beam-desktop/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: apps/beam-desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and build the web UI
+        working-directory: apps/beam-desktop
+        run: pnpm build
+
+      - name: Generate the Android project
+        shell: bash
+        working-directory: apps/beam-desktop
+        run: |
+          set -o pipefail
+          if pnpm tauri android init --ci 2>&1 | tee /tmp/android-init.log; then
+            exit 0
+          else
+            status=$?
+            msg=$(tail -n 40 /tmp/android-init.log | tr '\r' ' ' | sed 's/%/%25/g' \
+              | awk 'BEGIN { ORS = "" } { if (NR > 1) printf "%s%s", "%", "0A"; printf "%s", $0 }')
+            echo "::error title=android init failed::$msg" || true
+            exit $status
+          fi
+
+      - name: Declare LAN, multicast and notification permissions
+        run: node scripts/patch-android-manifest.mjs
+
+      # A debug APK is signed with the throwaway debug key, so it installs directly
+      # for testing. Release/signed builds come with a keystore in a later step.
+      - name: Build the debug APK
+        shell: bash
+        working-directory: apps/beam-desktop
+        run: |
+          set -o pipefail
+          if pnpm tauri android build --debug --apk --target aarch64 2>&1 | tee /tmp/android-build.log; then
+            exit 0
+          else
+            status=$?
+            msg=$(tail -n 60 /tmp/android-build.log | tr '\r' ' ' | sed 's/%/%25/g' \
+              | awk 'BEGIN { ORS = "" } { if (NR > 1) printf "%s%s", "%", "0A"; printf "%s", $0 }')
+            echo "::error title=android build failed::$msg" || true
+            exit $status
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BEAM-android-arm64
+          retention-days: 30
+          if-no-files-found: error
+          path: apps/beam-desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk

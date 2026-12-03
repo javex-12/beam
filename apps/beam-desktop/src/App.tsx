@@ -7,6 +7,7 @@ import { TransferQueue } from "./components/TransferFeed";
 import { WorkspaceBar } from "./components/WorkspaceBar";
 import { PairingModal } from "./components/PairingModal";
 import { MediaPanel, SettingsPanel } from "./components/MediaAndSettings";
+import { MobileDeviceStrip, MobileTabBar } from "./components/MobileChrome";
 import { ToastStack, type Toast } from "./components/ToastStack";
 import { beamApi } from "./lib/beamApi";
 import { formatBytes } from "./lib/format";
@@ -210,6 +211,19 @@ export function App() {
     [selectedPeerId, pushToast]
   );
 
+  const handlePickFiles = useCallback(async () => {
+    if (!selectedPeerId) {
+      pushToast({ title: "Pair a device first", tone: "signal" });
+      return;
+    }
+    try {
+      const paths = await beamApi.pickFiles();
+      if (paths.length > 0) await beamApi.sendFiles(selectedPeerId, paths);
+    } catch (error) {
+      pushToast({ title: "Could not open the picker", body: String(error), tone: "alarm" });
+    }
+  }, [selectedPeerId, pushToast]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -232,7 +246,7 @@ export function App() {
 
   return (
     <div
-      className="app-field grid h-screen w-screen grid-cols-[248px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] overflow-hidden"
+      className="app-field flex h-[100dvh] w-screen flex-col overflow-hidden md:grid md:grid-cols-[248px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
       onDragEnter={(event) => {
         event.preventDefault();
         dragDepth.current += 1;
@@ -256,7 +270,7 @@ export function App() {
         handleDropFiles(paths);
       }}
     >
-      <div className="row-span-2 min-h-0">
+      <div className="hidden min-h-0 md:block md:row-span-2">
         <SidebarRail
           identity={identity}
           peers={peers}
@@ -267,14 +281,21 @@ export function App() {
         />
       </div>
 
-      <div className="flex min-h-0 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col">
         <TopBar
           selectedPeer={selectedPeer}
           onOpenPairing={() => setPairingOpen(true)}
           onReconnect={handleReconnect}
         />
 
-        <main className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <MobileDeviceStrip
+          peers={peers}
+          selectedPeerId={selectedPeerId}
+          onSelectPeer={setSelectedPeerId}
+          onOpenPairing={() => setPairingOpen(true)}
+        />
+
+        <main className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <div className="mx-auto w-full max-w-[980px]">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
@@ -291,6 +312,7 @@ export function App() {
                       selectedPeer={selectedPeer}
                       transfers={transfers}
                       onDropFiles={handleDropFiles}
+                      onPickFiles={handlePickFiles}
                       onPasteClipboard={handlePasteClipboard}
                       onOpenPairing={() => setPairingOpen(true)}
                     />
@@ -346,6 +368,8 @@ export function App() {
           });
         }}
       />
+
+      <MobileTabBar activeNav={activeNav} onSelectNav={setActiveNav} />
 
       <AnimatePresence>
         {dragging && (

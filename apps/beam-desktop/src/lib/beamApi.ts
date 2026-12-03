@@ -282,6 +282,12 @@ export const beamApi = {
     return invoke("reconnect_peer", { peerId });
   },
 
+  /** Opens the native picker; content URIs on mobile are copied to the cache first. */
+  async pickFiles(): Promise<string[]> {
+    if (!isTauri()) return [];
+    return invoke("pick_files");
+  },
+
   async sendFiles(peerId: string, paths: string[]): Promise<TransferRecord[]> {
     if (!isTauri()) {
       const record: TransferRecord = {

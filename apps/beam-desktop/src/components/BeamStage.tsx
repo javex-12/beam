@@ -2,6 +2,7 @@ import { useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import { ArrowUpRight, ClipboardPaste, Laptop, Plus, Smartphone } from "lucide-react";
 import type { IdentityInfo, PeerView, TransferRecord } from "../types";
+import { beamApi } from "../lib/beamApi";
 import { formatBytes } from "../lib/format";
 import { useCountdown } from "../lib/hooks";
 import { AnimatedNumber, PhaseChip } from "./ui";
@@ -11,6 +12,7 @@ interface BeamStageProps {
   selectedPeer: PeerView | null;
   transfers: TransferRecord[];
   onDropFiles: (paths: string[]) => void;
+  onPickFiles: () => void;
   onPasteClipboard: () => void;
   onOpenPairing: () => void;
 }
@@ -25,7 +27,7 @@ function NodeCard({
   icon: typeof Laptop;
 }) {
   return (
-    <div className="w-[164px] shrink-0 rounded-[12px] border border-white/[0.07] bg-white/[0.02] px-3.5 py-3">
+    <div className="w-full min-w-0 rounded-[12px] border border-white/[0.07] bg-white/[0.02] px-3.5 py-3 sm:w-[164px] sm:shrink-0">
       <div className="flex items-center gap-2">
         <Icon className="h-3.5 w-3.5 text-faint" strokeWidth={1.6} />
         <span className="label">{role}</span>
@@ -40,6 +42,7 @@ export function BeamStage({
   selectedPeer,
   transfers,
   onDropFiles,
+  onPickFiles,
   onPasteClipboard,
   onOpenPairing,
 }: BeamStageProps) {
@@ -62,7 +65,15 @@ export function BeamStage({
     ? Math.min(100, Math.round((active.bytes_transferred / Math.max(1, active.file_size)) * 100))
     : 0;
 
-  const handlePick = () => inputRef.current?.click();
+  // The native picker hands back real paths (content URIs are copied to cache for us);
+  // the hidden input is the browser preview's fallback.
+  const handlePick = () => {
+    if (beamApi.isNative()) {
+      onPickFiles();
+      return;
+    }
+    inputRef.current?.click();
+  };
 
   const handleFileInput = (event: React.ChangeEvent<HTMLInputElement>) => {
     const paths = Array.from(event.target.files ?? [])
@@ -124,25 +135,25 @@ export function BeamStage({
 
   return (
     <section className="panel-lit overflow-hidden">
-      <div className="flex items-center justify-between border-b hairline px-6 py-3">
+      <div className="flex items-center justify-between border-b hairline px-4 py-3 sm:px-6">
         <div className="flex items-center gap-2.5">
           <span className="label">Tunnel</span>
           <span className="h-3 w-px bg-white/10" />
           <span className="tabular text-[10.5px] text-ash">{link?.path_kind ?? "—"}</span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="hidden items-center gap-3 sm:flex">
           <span className="label">4 mb chunks</span>
           <span className="h-3 w-px bg-white/10" />
           <span className="label">parallel streams</span>
         </div>
       </div>
 
-      <div className="px-6 pt-7 pb-6">
+      <div className="px-4 pt-6 pb-5 sm:px-6 sm:pt-7 sm:pb-6">
         <div className="flex items-end justify-between gap-6">
           <div>
             <span className="label">Throughput</span>
             <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="display tabular text-[76px] leading-[0.85] text-bone">
+              <span className="display tabular text-[52px] leading-[0.85] text-bone sm:text-[76px]">
                 <AnimatedNumber value={speed} decimals={1} />
               </span>
               <span className="text-[13px] text-ash">MB/s</span>
@@ -155,14 +166,14 @@ export function BeamStage({
           </div>
         </div>
 
-        <div className="mt-7 flex items-center gap-4">
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:mt-7 sm:flex sm:items-center sm:gap-4">
           <NodeCard
             role="This station"
             name={identity?.device_name ?? "This device"}
             icon={Laptop}
           />
 
-          <div className="relative flex h-14 flex-1 items-center">
+          <div className="relative hidden h-14 flex-1 items-center sm:flex">
             <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/[0.08]" />
             {online ? (
               <motion.div
@@ -238,7 +249,7 @@ export function BeamStage({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2.5 border-t hairline px-6 py-4">
+      <div className="flex flex-wrap items-center gap-2.5 border-t hairline px-4 py-4 sm:px-6">
         <input ref={inputRef} type="file" multiple className="hidden" onChange={handleFileInput} />
         <button onClick={handlePick} className="btn btn-signal">
           <Plus className="h-4 w-4" strokeWidth={2.2} />
@@ -249,7 +260,7 @@ export function BeamStage({
           <ClipboardPaste className="h-3.5 w-3.5 text-signal" strokeWidth={1.8} />
           Beam clipboard
         </button>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto hidden items-center gap-2 sm:flex">
           <span className="text-[11px] text-faint">Drop files anywhere</span>
           <span className="kbd">Ctrl</span>
           <span className="kbd">V</span>

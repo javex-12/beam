@@ -21,7 +21,7 @@ export function WorkspaceBar({ latestClipboard, daemonEnabled, onToggleDaemon }:
   };
 
   return (
-    <footer className="dock flex h-[58px] shrink-0 items-center gap-6 px-6">
+    <footer className="dock flex h-[52px] shrink-0 items-center gap-3 px-4 sm:h-[58px] sm:gap-6 sm:px-6">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-white/[0.07] bg-white/[0.03]">
           <Clipboard className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
@@ -41,7 +41,7 @@ export function WorkspaceBar({ latestClipboard, daemonEnabled, onToggleDaemon }:
               ? latestClipboard.kind === "image"
                 ? "image buffer ready"
                 : latestClipboard.text
-              : "Copy on your phone, or press Ctrl+V here to beam this clipboard"}
+              : "Copy something on another device, or beam this clipboard"}
           </div>
         </div>
 
@@ -62,7 +62,7 @@ export function WorkspaceBar({ latestClipboard, daemonEnabled, onToggleDaemon }:
         )}
       </div>
 
-      <div className="h-6 w-px shrink-0 bg-white/[0.08]" />
+      <div className="hidden h-6 w-px shrink-0 bg-white/[0.08] sm:block" />
 
       <button
         onClick={() => onToggleDaemon(!daemonEnabled)}

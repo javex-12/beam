@@ -2,15 +2,22 @@
 name = "beam-desktop"
 version = "0.1.0"
 edition = "2021"
+description = "BEAM — zero-friction device bridge"
+
+[lib]
+# Android (and iOS) load the app as a shared library, so the crate must produce one.
+name = "beam_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
 beam-core = { path = "../../../crates/beam-core" }
-arboard = "3"
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +26,16 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
+dirs = "5"
+
+# Desktop-only: the tray icon, the native clipboard and the Explorer integration.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+arboard = "3"
+
+# Mobile-only: Android has its own clipboard API, arboard cannot reach it.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-clipboard-manager = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

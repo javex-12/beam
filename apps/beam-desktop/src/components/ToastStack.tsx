@@ -15,7 +15,8 @@ const TONE: Record<NonNullable<Toast["tone"]>, string> = {
 
 export function ToastStack({ toasts }: { toasts: Toast[] }) {
   return (
-    <div className="pointer-events-none fixed right-6 bottom-[74px] z-40 flex w-[286px] flex-col gap-2">
+    // On phones the stack clears the clipboard dock and the tab bar instead of covering them.
+    <div className="pointer-events-none fixed inset-x-4 bottom-[120px] z-40 flex flex-col gap-2 sm:inset-x-auto sm:right-6 sm:bottom-[74px] sm:w-[286px]">
       <AnimatePresence initial={false}>
         {toasts.map((toast) => (
           <motion.div

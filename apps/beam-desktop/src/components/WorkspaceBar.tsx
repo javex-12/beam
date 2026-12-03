@@ -28,7 +28,7 @@ export function WorkspaceBar({ latestClipboard, daemonEnabled, onToggleDaemon }:
         </div>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 sm:flex">
             <span className="label">Universal clipboard</span>
             {latestClipboard && (
               <span className="tabular text-[9.5px] text-live">
@@ -46,16 +46,16 @@ export function WorkspaceBar({ latestClipboard, daemonEnabled, onToggleDaemon }:
         </div>
 
         {latestClipboard && (
-          <button onClick={handleCopy} className="btn h-8 shrink-0">
+          <button onClick={handleCopy} className="btn h-8 shrink-0" aria-label="Copy clipboard">
             {copied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-live" strokeWidth={2.2} />
-                Copied
+                <span className="hidden sm:inline">Copied</span>
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />
-                Copy
+                <span className="hidden sm:inline">Copy</span>
               </>
             )}
           </button>
@@ -68,8 +68,9 @@ export function WorkspaceBar({ latestClipboard, daemonEnabled, onToggleDaemon }:
         onClick={() => onToggleDaemon(!daemonEnabled)}
         className="flex shrink-0 items-center gap-3"
         aria-pressed={daemonEnabled}
+        aria-label={daemonEnabled ? "Pause the daemon" : "Resume the daemon"}
       >
-        <div className="text-right">
+        <div className="hidden text-right sm:block">
           <div className="label">Daemon</div>
           <div className="tabular text-[10px] text-ash">
             {daemonEnabled ? "listening" : "off"}

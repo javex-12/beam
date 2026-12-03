@@ -113,7 +113,8 @@ export function SettingsPanel({
         </p>
       </header>
 
-      <section className="panel flex items-center justify-between gap-5 px-5 py-4">
+      {/* Explorer integration is a Windows shell feature — there is nothing to toggle on a phone. */}
+      <section className="panel hidden items-center justify-between gap-5 px-5 py-4 md:flex">
         <div className="flex min-w-0 items-center gap-3.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-white/[0.07] bg-white/[0.02]">
             <MousePointerClick className="h-4 w-4 text-signal" strokeWidth={1.7} />

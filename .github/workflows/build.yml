@@ -65,14 +65,8 @@ jobs:
         working-directory: apps/beam-desktop
         run: pnpm build
 
-      # Compiles the Rust side only, so a compile error is reported separately
-      # from a packaging error.
-      - name: Compile the app
-        working-directory: apps/beam-desktop
-        run: pnpm tauri build --no-bundle
-
       # Linux bundles deb + rpm + AppImage; Windows msi + nsis; macOS app + dmg.
-      - name: Package installers
+      - name: Build the app and installers
         working-directory: apps/beam-desktop
         run: pnpm tauri build
 

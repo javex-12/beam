@@ -1,6 +1,7 @@
 mod windows_shell;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use beam_core::link::LinkStatus;
 use beam_core::storage::{SharedFolder, TransferRecord, TrustedPeer};
 use beam_core::transport::BeamEvent;
 use beam_core::BeamEngine;
@@ -56,6 +57,8 @@ struct PeerView {
     connected: bool,
     latency_ms: u64,
     path_kind: String,
+    /// Authoritative reconnect state, including the backoff countdown for the UI.
+    link: LinkStatus,
 }
 
 #[tauri::command]
@@ -94,17 +97,38 @@ async fn pair_with_payload(state: State<'_, AppState>, input: String) -> Result<
 #[tauri::command]
 async fn list_peers(state: State<'_, AppState>) -> Result<Vec<PeerView>, String> {
     let peers = state.engine.list_peers().await;
-    let mut views = Vec::with_capacity(peers.len());
-    for peer in peers {
-        let connected = state.engine.is_peer_connected(&peer.device_id).await;
-        views.push(PeerView {
-            peer,
-            connected,
-            latency_ms: if connected { 2 } else { 0 },
-            path_kind: if connected { "5GHz LAN".into() } else { "Offline".into() },
-        });
-    }
-    Ok(views)
+    let statuses = state.engine.link_statuses().await;
+    Ok(peers
+        .into_iter()
+        .map(|peer| {
+            let link = statuses
+                .iter()
+                .find(|status| status.device_id == peer.device_id)
+                .cloned()
+                .unwrap_or_else(|| LinkStatus::idle(peer.device_id.clone()));
+            PeerView {
+                connected: link.phase.is_live(),
+                latency_ms: link.latency_ms,
+                path_kind: link.path_kind.clone(),
+                link,
+                peer,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn list_link_statuses(state: State<'_, AppState>) -> Result<Vec<LinkStatus>, String> {
+    Ok(state.engine.link_statuses().await)
+}
+
+#[tauri::command]
+async fn reconnect_peer(state: State<'_, AppState>, peer_id: String) -> Result<(), String> {
+    state
+        .engine
+        .reconnect_peer(&peer_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -257,6 +281,9 @@ async fn get_daemon_enabled(state: State<'_, AppState>) -> Result<bool, String> 
 #[tauri::command]
 async fn set_daemon_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
     *state.daemon_enabled.write().await = enabled;
+    // With the daemon off nothing reconnects in the background; turning it back on
+    // resumes the supervised backoff instead of firing every peer at once.
+    state.engine.set_reconnect_paused(!enabled).await;
     let mut store = state.engine.ctx.store.lock().await;
     store.state.daemon_enabled = enabled;
     store.save().map_err(|e| e.to_string())?;
@@ -386,17 +413,13 @@ pub fn run() {
                 }
             });
 
-            // Background auto-reconnect heartbeat loop (<200ms exponential backoff on reconnect)
-            let engine_reconn = engine_events.clone();
+            // Link supervision lives in beam-core: single-flight dials, jittered backoff,
+            // and duplicate-link resolution. The UI only mirrors its state.
+            let mut link_rx = engine_events.subscribe_links();
+            let handle_link = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                loop {
-                    let peers = engine_reconn.list_peers().await;
-                    for peer in peers {
-                        if !engine_reconn.is_peer_connected(&peer.device_id).await {
-                            let _ = engine_reconn.ctx.connect_and_authenticate(&peer).await;
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                while let Ok(status) = link_rx.recv().await {
+                    let _ = handle_link.emit("beam://link-status", &status);
                 }
             });
 
@@ -427,6 +450,8 @@ pub fn run() {
             get_pairing_qr,
             pair_with_payload,
             list_peers,
+            list_link_statuses,
+            reconnect_peer,
             send_files,
             send_clipboard_text,
             send_current_clipboard,

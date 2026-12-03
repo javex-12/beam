@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { SidebarRail } from "./components/SidebarRail";
-import { TopRadarHeader } from "./components/TopRadarHeader";
-import { DropRunway } from "./components/DropRunway";
-import { TransferFeed } from "./components/TransferFeed";
+import { TopBar } from "./components/TopBar";
+import { BeamStage } from "./components/BeamStage";
+import { TransferQueue } from "./components/TransferFeed";
 import { WorkspaceBar } from "./components/WorkspaceBar";
 import { PairingModal } from "./components/PairingModal";
 import { MediaPanel, SettingsPanel } from "./components/MediaAndSettings";
+import { ToastStack, type Toast } from "./components/ToastStack";
 import { beamApi } from "./lib/beamApi";
+import { formatBytes } from "./lib/format";
+import { useCoalescedCallback } from "./lib/hooks";
 import type {
   ClipboardItem,
   IdentityInfo,
+  LinkStatus,
   NavSection,
   PeerView,
   SharedFolder,
@@ -28,112 +32,231 @@ export function App() {
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [activeNav, setActiveNav] = useState<NavSection>("runway");
   const [pairingOpen, setPairingOpen] = useState(false);
-  const [windowDragging, setWindowDragging] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const dragDepth = useRef(0);
 
-  const refreshState = useCallback(async () => {
-    const [id, peerList, transferList, folders, daemon, ctxMenu] = await Promise.all([
-      beamApi.getLocalIdentity(),
-      beamApi.listPeers(),
-      beamApi.listTransfers(),
-      beamApi.getSharedFolders(),
-      beamApi.getDaemonEnabled(),
-      beamApi.isContextMenuEnabled(),
-    ]);
-    setIdentity(id);
-    setPeers(peerList);
-    setTransfers(transferList);
-    setSharedFolders(folders);
-    setDaemonEnabled(daemon);
-    setContextMenuEnabled(ctxMenu);
-    setSelectedPeerId((prev) => prev ?? peerList[0]?.device_id ?? null);
+  const pushToast = useCallback((toast: Omit<Toast, "id">) => {
+    const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, ...toast }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4200);
+  }, []);
+
+  const refreshPeers = useCallback(async () => {
+    const list = await beamApi.listPeers();
+    setPeers(list);
+    setSelectedPeerId((prev) =>
+      prev && list.some((peer) => peer.device_id === prev)
+        ? prev
+        : (list[0]?.device_id ?? null)
+    );
   }, []);
 
   useEffect(() => {
-    refreshState();
+    let alive = true;
+    (async () => {
+      const [id, list, transferList, folders, daemon, ctxMenu] = await Promise.all([
+        beamApi.getLocalIdentity(),
+        beamApi.listPeers(),
+        beamApi.listTransfers(),
+        beamApi.getSharedFolders(),
+        beamApi.getDaemonEnabled(),
+        beamApi.isContextMenuEnabled(),
+      ]);
+      if (!alive) return;
+      setIdentity(id);
+      setPeers(list);
+      setTransfers(transferList);
+      setSharedFolders(folders);
+      setDaemonEnabled(daemon);
+      setContextMenuEnabled(ctxMenu);
+      setSelectedPeerId((prev) => prev ?? list[0]?.device_id ?? null);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
-    const unsubs: Array<() => void> = [];
-    beamApi.onEvent("beam://peer-event", () => {
-      beamApi.listPeers().then((list) => {
-        setPeers(list);
-        setSelectedPeerId((prev) => prev ?? list[0]?.device_id ?? null);
-      });
-    }).then((u) => unsubs.push(u));
+  /** Link events are authoritative and arrive per transition — no polling, no flicker. */
+  const applyLink = useCallback((status: LinkStatus) => {
+    setPeers((prev) =>
+      prev.map((peer) =>
+        peer.device_id === status.device_id
+          ? {
+              ...peer,
+              link: status,
+              connected: status.phase === "online",
+              latency_ms: status.latency_ms,
+              path_kind: status.path_kind,
+            }
+          : peer
+      )
+    );
+  }, []);
 
-    beamApi.onEvent<TransferRecord>("beam://transfer-updated", (rec) => {
+  const onTransfer = useCallback(
+    (record: TransferRecord) => {
       setTransfers((prev) => {
-        const idx = prev.findIndex((t) => t.id === rec.id);
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = rec;
-          return next;
-        }
-        return [rec, ...prev];
+        const index = prev.findIndex((item) => item.id === record.id);
+        if (index === -1) return [record, ...prev].slice(0, 40);
+        const next = [...prev];
+        next[index] = record;
+        return next;
       });
-    }).then((u) => unsubs.push(u));
+      if (record.status === "completed" && record.direction === "receive") {
+        pushToast({
+          title: `Received ${record.file_name}`,
+          body: `${formatBytes(record.file_size)} from ${record.peer_name}`,
+          tone: "live",
+        });
+      }
+    },
+    [pushToast]
+  );
 
-    beamApi.onEvent<ClipboardItem>("beam://clipboard-received", (item) => {
+  const onClipboard = useCallback(
+    (item: ClipboardItem) => {
       setLatestClipboard(item);
-    }).then((u) => unsubs.push(u));
+      pushToast({
+        title: "Clipboard received",
+        body: `from ${item.sender_name}`,
+        tone: "live",
+      });
+    },
+    [pushToast]
+  );
+
+  const onPeerEvent = useCoalescedCallback(refreshPeers, 80);
+
+  useEffect(() => {
+    let alive = true;
+    const unsubs: Array<() => void> = [];
+
+    (async () => {
+      const a = await beamApi.onEvent<LinkStatus>("beam://link-status", applyLink);
+      const b = await beamApi.onEvent("beam://peer-event", onPeerEvent);
+      const c = await beamApi.onEvent<TransferRecord>("beam://transfer-updated", onTransfer);
+      const d = await beamApi.onEvent<ClipboardItem>(
+        "beam://clipboard-received",
+        onClipboard
+      );
+      if (!alive) {
+        [a, b, c, d].forEach((fn) => fn());
+        return;
+      }
+      unsubs.push(a, b, c, d);
+    })();
 
     return () => {
+      alive = false;
       unsubs.forEach((fn) => fn());
     };
-  }, [refreshState]);
+  }, [applyLink, onPeerEvent, onTransfer, onClipboard]);
 
   const selectedPeer = useMemo(
-    () => peers.find((p) => p.device_id === selectedPeerId) ?? null,
+    () => peers.find((peer) => peer.device_id === selectedPeerId) ?? null,
     [peers, selectedPeerId]
   );
 
-  const handlePasteClipboard = useCallback(async () => {
+  const handleReconnect = useCallback(async () => {
     if (!selectedPeerId) return;
+    setPeers((prev) =>
+      prev.map((peer) =>
+        peer.device_id === selectedPeerId
+          ? {
+              ...peer,
+              link: { ...peer.link, phase: "dialing", retry_in_ms: null, last_error: null },
+            }
+          : peer
+      )
+    );
     try {
-      await beamApi.sendCurrentClipboard(selectedPeerId);
-    } catch {
-      // Clipboard may be empty
+      await beamApi.reconnectPeer(selectedPeerId);
+    } catch (error) {
+      pushToast({ title: "Could not reach device", body: String(error), tone: "alarm" });
+    } finally {
+      refreshPeers();
     }
-  }, [selectedPeerId]);
+  }, [selectedPeerId, pushToast, refreshPeers]);
+
+  const handlePasteClipboard = useCallback(async () => {
+    if (!selectedPeerId) {
+      pushToast({ title: "Pair a device first", tone: "signal" });
+      return;
+    }
+    try {
+      const text = await beamApi.sendCurrentClipboard(selectedPeerId);
+      pushToast({ title: "Clipboard sent", body: text.slice(0, 80), tone: "signal" });
+    } catch (error) {
+      pushToast({ title: "Clipboard is empty", body: String(error), tone: "alarm" });
+    }
+  }, [selectedPeerId, pushToast]);
+
+  const handleDropFiles = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      if (!selectedPeerId) {
+        pushToast({ title: "Pair a device first", tone: "signal" });
+        return;
+      }
+      try {
+        await beamApi.sendFiles(selectedPeerId, paths);
+      } catch (error) {
+        pushToast({ title: "Send failed", body: String(error), tone: "alarm" });
+      }
+    },
+    [selectedPeerId, pushToast]
+  );
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag !== "INPUT" && tag !== "TEXTAREA") {
-          handlePasteClipboard();
-        }
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v" && !typing) {
+        event.preventDefault();
+        handlePasteClipboard();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && ["1", "2", "3"].includes(event.key)) {
+        event.preventDefault();
+        setActiveNav((["runway", "media", "settings"] as NavSection[])[Number(event.key) - 1]);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handlePasteClipboard]);
 
-  const handleDropFiles = async (paths: string[]) => {
-    if (!selectedPeerId || paths.length === 0) return;
-    await beamApi.sendFiles(selectedPeerId, paths);
-  };
-
   return (
     <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        setWindowDragging(true);
+      className="app-field grid h-screen w-screen grid-cols-[248px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] overflow-hidden"
+      onDragEnter={(event) => {
+        event.preventDefault();
+        dragDepth.current += 1;
+        setDragging(true);
       }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setWindowDragging(false);
+      onDragOver={(event) => event.preventDefault()}
+      onDragLeave={() => {
+        dragDepth.current -= 1;
+        if (dragDepth.current <= 0) {
+          dragDepth.current = 0;
+          setDragging(false);
+        }
       }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setWindowDragging(false);
-        const files = Array.from(e.dataTransfer.files);
-        const paths = files
-          .map((f) => (f as File & { path?: string }).path || f.name)
+      onDrop={(event) => {
+        event.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        const paths = Array.from(event.dataTransfer.files)
+          .map((file) => (file as File & { path?: string }).path || file.name)
           .filter(Boolean);
         handleDropFiles(paths);
       }}
-      className="relative h-screen w-screen bg-[#040406] text-[#F5F5F7] p-2.5 flex flex-col gap-2.5 overflow-hidden"
     >
-      {/* Top Spatial Workspace: Floating Left Dock + Floating Main Stage */}
-      <div className="flex-1 flex gap-2.5 min-h-0">
+      <div className="row-span-2 min-h-0">
         <SidebarRail
           identity={identity}
           peers={peers}
@@ -142,85 +265,111 @@ export function App() {
           activeNav={activeNav}
           onSelectNav={setActiveNav}
         />
-
-        <div className="flex-1 rounded-2xl spatial-island flex flex-col min-w-0 overflow-hidden">
-          <TopRadarHeader
-            selectedPeer={selectedPeer}
-            onOpenPairing={() => setPairingOpen(true)}
-          />
-
-          <main className="flex-1 overflow-y-auto px-5 pb-5 space-y-5">
-            {activeNav === "runway" && (
-              <>
-                <DropRunway
-                  identity={identity}
-                  selectedPeer={selectedPeer}
-                  transfers={transfers}
-                  onDropFiles={handleDropFiles}
-                  onPasteClipboard={handlePasteClipboard}
-                />
-                <TransferFeed transfers={transfers} />
-              </>
-            )}
-
-            {activeNav === "media" && (
-              <MediaPanel
-                identity={identity}
-                folders={sharedFolders}
-                onAddFolder={async (name, path) => {
-                  const updated = await beamApi.addSharedFolder(name, path);
-                  setSharedFolders(updated);
-                }}
-                onRemoveFolder={async (id) => {
-                  const updated = await beamApi.removeSharedFolder(id);
-                  setSharedFolders(updated);
-                }}
-              />
-            )}
-
-            {activeNav === "settings" && (
-              <SettingsPanel
-                identity={identity}
-                contextMenuEnabled={contextMenuEnabled}
-                onToggleContextMenu={async (next) => {
-                  const res = await beamApi.setContextMenuEnabled(next);
-                  setContextMenuEnabled(res);
-                }}
-              />
-            )}
-          </main>
-        </div>
       </div>
 
-      {/* Bottom Floating Spotify Frosted-Glass Deck */}
+      <div className="flex min-h-0 flex-col">
+        <TopBar
+          selectedPeer={selectedPeer}
+          onOpenPairing={() => setPairingOpen(true)}
+          onReconnect={handleReconnect}
+        />
+
+        <main className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          <div className="mx-auto w-full max-w-[980px]">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeNav}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: [0.22, 0.8, 0.24, 1] }}
+              >
+                {activeNav === "runway" && (
+                  <div className="space-y-5">
+                    <BeamStage
+                      identity={identity}
+                      selectedPeer={selectedPeer}
+                      transfers={transfers}
+                      onDropFiles={handleDropFiles}
+                      onPasteClipboard={handlePasteClipboard}
+                      onOpenPairing={() => setPairingOpen(true)}
+                    />
+                    <TransferQueue transfers={transfers} />
+                  </div>
+                )}
+
+                {activeNav === "media" && (
+                  <div className="mx-auto max-w-[720px]">
+                    <MediaPanel
+                      identity={identity}
+                      folders={sharedFolders}
+                      onAddFolder={async (name, path) => {
+                        const updated = await beamApi.addSharedFolder(name, path);
+                        setSharedFolders(updated);
+                      }}
+                      onRemoveFolder={async (id) => {
+                        const updated = await beamApi.removeSharedFolder(id);
+                        setSharedFolders(updated);
+                      }}
+                    />
+                  </div>
+                )}
+
+                {activeNav === "settings" && (
+                  <div className="mx-auto max-w-[720px]">
+                    <SettingsPanel
+                      identity={identity}
+                      contextMenuEnabled={contextMenuEnabled}
+                      onToggleContextMenu={async (next) => {
+                        const result = await beamApi.setContextMenuEnabled(next);
+                        setContextMenuEnabled(result);
+                      }}
+                    />
+                  </div>
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </main>
+      </div>
+
       <WorkspaceBar
         latestClipboard={latestClipboard}
         daemonEnabled={daemonEnabled}
         onToggleDaemon={async (next) => {
-          const res = await beamApi.setDaemonEnabled(next);
-          setDaemonEnabled(res);
+          const result = await beamApi.setDaemonEnabled(next);
+          setDaemonEnabled(result);
+          pushToast({
+            title: result ? "Daemon listening" : "Daemon paused",
+            body: result ? "background reconnection resumed" : "no background reconnection",
+            tone: result ? "live" : "signal",
+          });
         }}
       />
 
-      {/* Full-Window Drop Takeover */}
       <AnimatePresence>
-        {windowDragging && (
+        {dragging && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="pointer-events-none fixed inset-2.5 z-40 rounded-2xl bg-[#040406]/85 backdrop-blur-md border-2 border-[#00E599] flex items-center justify-center"
+            transition={{ duration: 0.14 }}
+            className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-ink/72 backdrop-blur-[2px]"
           >
-            <div className="uber-pill px-8 py-5 rounded-2xl text-center">
-              <div className="text-[15px] font-semibold text-[#F5F5F7]">
-                {selectedPeer
-                  ? `Release to Beam → ${selectedPeer.device_name}`
-                  : "Pair a device first to beam files"}
+            <motion.div
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ type: "spring", stiffness: 360, damping: 30 }}
+              className="rounded-[16px] border border-dashed border-signal/45 bg-ink/85 px-10 py-8 text-center"
+            >
+              <span className="label">Release</span>
+              <div className="display mt-2 text-[26px] leading-tight text-bone">
+                {selectedPeer ? `Beam to ${selectedPeer.device_name}` : "Pair a device first"}
               </div>
-              <div className="text-[11.5px] font-mono-tabular text-[#00E599] mt-1">
-                4 MB Parallel QUIC Streams • SHA-256 Verified
+              <div className="mt-2 tabular text-[10px] text-signal">
+                4 mb chunks · sha-256 verified · resumable
               </div>
-            </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -228,8 +377,10 @@ export function App() {
       <PairingModal
         open={pairingOpen}
         onClose={() => setPairingOpen(false)}
-        onPaired={refreshState}
+        onPaired={refreshPeers}
       />
+
+      <ToastStack toasts={toasts} />
     </div>
   );
 }

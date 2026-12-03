@@ -9,12 +9,10 @@ interface MediaPanelProps {
   onRemoveFolder: (id: string) => void;
 }
 
-export function MediaPanel({
-  identity,
-  folders,
-  onAddFolder,
-  onRemoveFolder,
-}: MediaPanelProps) {
+const FIELD =
+  "h-9 rounded-[9px] border border-white/[0.08] bg-white/[0.025] px-3 text-[12px] text-bone placeholder:text-faint focus:border-signal/60 focus:outline-none";
+
+export function MediaPanel({ identity, folders, onAddFolder, onRemoveFolder }: MediaPanelProps) {
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
 
@@ -27,61 +25,67 @@ export function MediaPanel({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-2xl surface-card p-5">
-        <h2 className="text-[15px] font-semibold heading-tight text-[#F5F5F7]">
-          Instant Media Streamer (HTTP 206 Range)
+      <header className="panel-lit px-6 py-5">
+        <span className="label">Media</span>
+        <h2 className="display mt-2 text-[26px] leading-tight text-bone">
+          Stream from disk, not from a cloud
         </h2>
-        <p className="text-[12px] text-[#8E8E93] mt-1">
-          Paired devices stream 4K videos and music directly from these folders with zero phone storage used.
+        <p className="mt-2 max-w-[520px] text-[12.5px] leading-relaxed text-ash">
+          Paired devices pull video and audio straight out of these folders with HTTP range
+          requests, so nothing is copied and no storage is spent on the other end.
         </p>
-        <div className="mt-3 text-[11px] font-mono-tabular text-[#00E599]">
-          Stream Endpoint: http://0.0.0.0:{identity?.media_port ?? 49252}/api/media/list
+        <div className="mt-4 inline-flex items-center gap-2 rounded-[8px] border border-white/[0.07] bg-white/[0.02] px-3 py-1.5">
+          <span className="label text-[9px]">endpoint</span>
+          <span className="tabular text-[11px] text-signal">
+            http://0.0.0.0:{identity?.media_port ?? 49252}/api/media/list
+          </span>
         </div>
-      </div>
+      </header>
 
-      <div className="rounded-2xl surface-card p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row gap-2.5">
+      <section className="panel overflow-hidden">
+        <div className="flex flex-col gap-2 border-b hairline px-5 py-4 sm:flex-row">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Label (e.g. Movies)"
-            className="sm:w-44 px-3 py-2 rounded-lg bg-[#0A0A0C] border border-white/[0.07] text-[12px] text-[#F5F5F7] placeholder:text-[#48484A] focus:outline-none focus:border-[#00E599]/60"
+            placeholder="Label"
+            className={`${FIELD} sm:w-40`}
           />
           <input
             value={path}
             onChange={(e) => setPath(e.target.value)}
-            placeholder="C:\Users\...\Videos"
-            className="flex-1 px-3 py-2 rounded-lg bg-[#0A0A0C] border border-white/[0.07] text-[12px] font-mono-tabular text-[#F5F5F7] placeholder:text-[#48484A] focus:outline-none focus:border-[#00E599]/60"
+            placeholder="Folder path"
+            className={`${FIELD} flex-1 tabular`}
           />
-          <button
-            onClick={handleAdd}
-            className="px-3.5 py-2 rounded-lg bg-[#00E599] text-[#0A0A0C] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FolderPlus className="w-4 h-4" />
-            Share Folder
+          <button onClick={handleAdd} className="btn btn-primary shrink-0">
+            <FolderPlus className="h-4 w-4" strokeWidth={1.8} />
+            Share folder
           </button>
         </div>
 
-        <div className="space-y-2">
-          {folders.map((folder) => (
-            <div
-              key={folder.id}
-              className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0A0A0C] border border-white/[0.07]"
-            >
-              <div>
-                <div className="text-[13px] font-medium text-[#F5F5F7]">{folder.name}</div>
-                <div className="text-[11px] font-mono-tabular text-[#8E8E93]">{folder.path}</div>
-              </div>
-              <button
-                onClick={() => onRemoveFolder(folder.id)}
-                className="p-1.5 rounded-lg text-[#8E8E93] hover:text-red-400 hover:bg-white/[0.05] cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
+        {folders.length === 0 ? (
+          <p className="px-5 py-8 text-center text-[12px] text-faint">
+            No folders shared yet. Add one above and it appears on every paired device.
+          </p>
+        ) : (
+          <ul className="divide-y divide-white/[0.05]">
+            {folders.map((folder) => (
+              <li key={folder.id} className="group flex items-center gap-3 px-5 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12.5px] text-bone">{folder.name}</div>
+                  <div className="truncate tabular text-[10.5px] text-faint">{folder.path}</div>
+                </div>
+                <button
+                  onClick={() => onRemoveFolder(folder.id)}
+                  className="flex h-7 w-7 items-center justify-center rounded-[8px] text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-alarm"
+                  title="Stop sharing"
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
@@ -98,47 +102,53 @@ export function SettingsPanel({
   onToggleContextMenu,
 }: SettingsPanelProps) {
   return (
-    <div className="space-y-4">
-      <div className="rounded-2xl surface-card p-5 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-[#0A0A0C] border border-white/[0.07] flex items-center justify-center">
-            <MousePointerClick className="w-5 h-5 text-[#00E599]" />
+    <div className="space-y-5">
+      <header>
+        <span className="label">System</span>
+        <h2 className="display mt-2 text-[26px] leading-tight text-bone">
+          Local by design
+        </h2>
+        <p className="mt-2 max-w-[520px] text-[12.5px] leading-relaxed text-ash">
+          No account, no relay, no telemetry. Two Ed25519 keys are the entire trust model.
+        </p>
+      </header>
+
+      <section className="panel flex items-center justify-between gap-5 px-5 py-4">
+        <div className="flex min-w-0 items-center gap-3.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-white/[0.07] bg-white/[0.02]">
+            <MousePointerClick className="h-4 w-4 text-signal" strokeWidth={1.7} />
           </div>
-          <div>
-            <div className="text-[14px] font-medium text-[#F5F5F7]">
-              Windows Explorer Context Menu ("Send via BEAM")
-            </div>
-            <div className="text-[12px] text-[#8E8E93]">
-              Registers under HKCU so no Administrator prompt is required.
+          <div className="min-w-0">
+            <div className="text-[12.5px] text-bone">Explorer “Send via BEAM”</div>
+            <div className="text-[11px] text-faint">
+              Registered under HKCU, so it never asks for administrator rights.
             </div>
           </div>
         </div>
         <button
           onClick={() => onToggleContextMenu(!contextMenuEnabled)}
-          className={`px-4 py-1.5 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer ${
-            contextMenuEnabled
-              ? "bg-[#00E599] text-[#0A0A0C]"
-              : "bg-[#0A0A0C] border border-white/[0.07] text-[#F5F5F7]"
-          }`}
+          className={`btn shrink-0 ${contextMenuEnabled ? "btn-signal" : ""}`}
         >
           {contextMenuEnabled ? "Enabled" : "Enable"}
         </button>
-      </div>
+      </section>
 
-      <div className="rounded-2xl surface-card p-5 space-y-2">
-        <div className="text-[12px] uppercase tracking-wider text-[#48484A]">
-          Cryptographic Identity
-        </div>
-        <div className="text-[13px] font-medium text-[#F5F5F7]">
-          {identity?.device_name}
-        </div>
-        <div className="text-[11px] font-mono-tabular text-[#8E8E93] break-all">
-          Device ID: {identity?.device_id}
-        </div>
-        <div className="text-[11px] font-mono-tabular text-[#8E8E93] break-all">
-          Ed25519 Public Key: {identity?.public_key_b64}
-        </div>
-      </div>
+      <section className="panel px-5 py-4">
+        <div className="label">Cryptographic identity</div>
+        <div className="mt-2 text-[13px] text-bone">{identity?.device_name ?? "—"}</div>
+        <dl className="mt-3 space-y-2 border-t hairline pt-3">
+          <div>
+            <dt className="label text-[9px]">device id</dt>
+            <dd className="break-all tabular text-[11px] text-ash">{identity?.device_id ?? "—"}</dd>
+          </div>
+          <div>
+            <dt className="label text-[9px]">public key · ed25519</dt>
+            <dd className="break-all tabular text-[11px] text-ash">
+              {identity?.public_key_b64 ?? "—"}
+            </dd>
+          </div>
+        </dl>
+      </section>
     </div>
   );
 }

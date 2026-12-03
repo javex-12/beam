@@ -7,10 +7,10 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::error::{BeamError, Result};
 use crate::identity::{DeviceIdentity, PairingPayload};
+use crate::link::{LinkStatus, LinkSupervisor};
 use crate::storage::{StateStore, TransferDirection, TransferRecord, TransferStatus, TrustedPeer};
 
 pub const CHUNK_SIZE: usize = 4 * 1024 * 1024; // 4 MB chunks
@@ -168,22 +169,43 @@ pub fn build_quic_configs(device_id: &str) -> Result<(ServerConfig, ClientConfig
         .with_single_cert(vec![cert_der], key_der)
         .map_err(|e| BeamError::Crypto(format!("rustls server config: {e}")))?;
     server_crypto.alpn_protocols = vec![b"beam/1".to_vec()];
-    let server_config = ServerConfig::with_crypto(Arc::new(
+    let mut server_config = ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)
             .map_err(|e| BeamError::Crypto(format!("quinn server config: {e}")))?,
     ));
+    server_config.transport_config(Arc::new(transport_tuning()));
 
     let mut client_crypto = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
         .with_no_client_auth();
     client_crypto.alpn_protocols = vec![b"beam/1".to_vec()];
-    let client_config = ClientConfig::new(Arc::new(
+    let mut client_config = ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(client_crypto)
             .map_err(|e| BeamError::Crypto(format!("quinn client config: {e}")))?,
     ));
+    client_config.transport_config(Arc::new(transport_tuning()));
 
     Ok((server_config, client_config))
+}
+
+/// Shared QUIC transport tuning.
+///
+/// A vanished peer has to be reaped by the transport itself. A 20 s idle timeout with a
+/// 6 s keep-alive detects a sleeping phone promptly, keeps NAT bindings warm so an idle
+/// link is not silently dropped, and removes the need for an application-level ping poll
+/// that used to fire dial attempts at peers that were never going to answer.
+fn transport_tuning() -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_idle_timeout(Some(
+        Duration::from_secs(20)
+            .try_into()
+            .expect("20s is a valid QUIC idle timeout"),
+    ));
+    transport.keep_alive_interval(Some(Duration::from_secs(6)));
+    transport.max_concurrent_bidi_streams(256u32.into());
+    transport.max_concurrent_uni_streams(64u32.into());
+    transport
 }
 
 pub async fn write_frame(send: &mut SendStream, msg: &ControlMessage) -> Result<()> {
@@ -214,6 +236,32 @@ pub async fn read_frame(recv: &mut RecvStream) -> Result<ControlMessage> {
     Ok(serde_json::from_slice(&buf)?)
 }
 
+/// One authenticated link per peer. `outgoing` records who dialled, which is what lets
+/// both devices resolve a simultaneous reconnect without a race.
+#[derive(Clone)]
+pub struct ActiveLink {
+    pub conn: Connection,
+    pub outgoing: bool,
+    pub since: Instant,
+}
+
+/// Serialises handshakes per peer. Every caller that needs the link (a file transfer, a
+/// clipboard push, the supervisor) waits on the same gate instead of dialling in parallel.
+#[derive(Default)]
+pub(crate) struct ConnectGate {
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl ConnectGate {
+    async fn lock_for(&self, device_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock().await;
+        locks
+            .entry(device_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+}
+
 pub struct TransportContext {
     pub identity: DeviceIdentity,
     pub endpoint: Endpoint,
@@ -222,8 +270,10 @@ pub struct TransportContext {
     pub downloads_dir: PathBuf,
     pub store: Arc<Mutex<StateStore>>,
     pub events_tx: broadcast::Sender<BeamEvent>,
-    pub active_conns: Arc<RwLock<HashMap<String, Connection>>>,
+    pub active_conns: Arc<RwLock<HashMap<String, ActiveLink>>>,
     pub pairing_tokens: Arc<Mutex<HashMap<String, Instant>>>,
+    pub links: LinkSupervisor,
+    pub(crate) connect_gate: ConnectGate,
 }
 
 impl TransportContext {
@@ -254,7 +304,7 @@ impl TransportContext {
         let remote_ip = conn.remote_address().ip().to_string();
 
         let first = read_frame(&mut recv).await?;
-        let peer_id = match first {
+        let (peer_id, peer_name) = match first {
             ControlMessage::PairRequest {
                 device_id,
                 device_name,
@@ -290,13 +340,7 @@ impl TransportContext {
                 )
                 .await?;
                 let _ = self.events_tx.send(BeamEvent::PeerPaired { peer });
-                let _ = self.events_tx.send(BeamEvent::PeerConnected {
-                    device_id: device_id.clone(),
-                    device_name,
-                    latency_ms: 2,
-                    path_kind: "5GHz LAN".into(),
-                });
-                device_id
+                (device_id, device_name)
             }
             ControlMessage::AuthHello {
                 device_id,
@@ -331,40 +375,70 @@ impl TransportContext {
                     },
                 )
                 .await?;
-                let _ = self.events_tx.send(BeamEvent::PeerConnected {
-                    device_id: peer.device_id.clone(),
-                    device_name: peer.device_name.clone(),
-                    latency_ms: 2,
-                    path_kind: "5GHz LAN".into(),
-                });
-                device_id
+                (peer.device_id.clone(), peer.device_name.clone())
             }
             _ => return Err(BeamError::Auth("Expected PairRequest or AuthHello".into())),
         };
 
-        self.active_conns
-            .write()
-            .await
-            .insert(peer_id.clone(), conn.clone());
+        if !self.adopt_link(&peer_id, conn.clone(), false).await {
+            // Both devices dialled at once. The deterministic winner stays; this duplicate
+            // is retired instead of racing the healthy link.
+            conn.close(0u32.into(), b"duplicate link");
+            return Ok(());
+        }
+        let latency_ms = self.measure_latency(&conn);
+        let path_kind = self.path_kind_for(&conn);
+        self.links
+            .mark_online(&peer_id, latency_ms, path_kind.clone())
+            .await;
+        let _ = self.events_tx.send(BeamEvent::PeerConnected {
+            device_id: peer_id.clone(),
+            device_name: peer_name,
+            latency_ms,
+            path_kind,
+        });
 
         self.serve_control_and_transfers(peer_id, conn, send, recv)
             .await
     }
 
+    /// Ensures an authenticated link exists for `peer`.
+    ///
+    /// Every caller (file transfer, clipboard push, supervisor) funnels through here. The
+    /// first one dials, the rest wait on the same per-peer gate and reuse the result, so a
+    /// burst of work can never open competing handshakes.
     pub async fn connect_and_authenticate(
         self: &Arc<Self>,
         peer: &TrustedPeer,
     ) -> Result<Connection> {
-        if let Some(existing) = self.active_conns.read().await.get(&peer.device_id).cloned() {
-            if existing.close_reason().is_none() {
-                return Ok(existing);
-            }
+        if let Some(conn) = self.live_link(&peer.device_id).await {
+            return Ok(conn);
         }
 
+        let gate = self.connect_gate.lock_for(&peer.device_id).await;
+        let _single_flight = gate.lock().await;
+
+        // Another task may have finished the handshake while we were queued.
+        if let Some(conn) = self.live_link(&peer.device_id).await {
+            return Ok(conn);
+        }
+
+        self.links.mark_dialing(&peer.device_id).await;
+        match self.dial_authenticated(peer).await {
+            Ok(conn) => Ok(conn),
+            Err(err) => {
+                self.links
+                    .mark_offline(&peer.device_id, Some(err.to_string()))
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn dial_authenticated(self: &Arc<Self>, peer: &TrustedPeer) -> Result<Connection> {
         let addr: SocketAddr = format!("{}:{}", peer.last_ip, peer.port)
             .parse()
             .map_err(|e| BeamError::Transport(format!("invalid addr: {e}")))?;
-        let start = Instant::now();
         let conn = self
             .endpoint
             .connect(addr, "localhost")
@@ -393,16 +467,31 @@ impl TransportContext {
 
         match read_frame(&mut recv).await? {
             ControlMessage::AuthOk { .. } => {
-                let latency_ms = start.elapsed().as_millis().max(1) as u64;
-                self.active_conns
-                    .write()
-                    .await
-                    .insert(peer.device_id.clone(), conn.clone());
+                if !self.adopt_link(&peer.device_id, conn.clone(), true).await {
+                    conn.close(0u32.into(), b"duplicate link");
+                    // The link the other side opened won the tie-break; keep using it.
+                    return match self.live_link(&peer.device_id).await {
+                        Some(existing) => {
+                            let latency_ms = self.measure_latency(&existing);
+                            let path_kind = self.path_kind_for(&existing);
+                            self.links
+                                .mark_online(&peer.device_id, latency_ms, path_kind)
+                                .await;
+                            Ok(existing)
+                        }
+                        None => Err(BeamError::Transport("duplicate link retired".into())),
+                    };
+                }
+                let latency_ms = self.measure_latency(&conn);
+                let path_kind = self.path_kind_for(&conn);
+                self.links
+                    .mark_online(&peer.device_id, latency_ms, path_kind.clone())
+                    .await;
                 let _ = self.events_tx.send(BeamEvent::PeerConnected {
                     device_id: peer.device_id.clone(),
                     device_name: peer.device_name.clone(),
                     latency_ms,
-                    path_kind: "5GHz LAN".into(),
+                    path_kind,
                 });
 
                 let ctx = self.clone();
@@ -473,16 +562,18 @@ impl TransportContext {
                     let mut store = self.store.lock().await;
                     store.upsert_peer(peer.clone())?;
                 }
-                self.active_conns
-                    .write()
-                    .await
-                    .insert(device_id.clone(), conn.clone());
+                self.adopt_link(&device_id, conn.clone(), true).await;
+                let latency_ms = self.measure_latency(&conn);
+                let path_kind = self.path_kind_for(&conn);
+                self.links
+                    .mark_online(&device_id, latency_ms, path_kind.clone())
+                    .await;
                 let _ = self.events_tx.send(BeamEvent::PeerPaired { peer: peer.clone() });
                 let _ = self.events_tx.send(BeamEvent::PeerConnected {
                     device_id: peer.device_id.clone(),
                     device_name: peer.device_name.clone(),
-                    latency_ms: 2,
-                    path_kind: "5GHz LAN".into(),
+                    latency_ms,
+                    path_kind,
                 });
 
                 let ctx = self.clone();
@@ -550,8 +641,25 @@ impl TransportContext {
             }
         }
 
-        self.active_conns.write().await.remove(&peer_id);
-        let _ = self.events_tx.send(BeamEvent::PeerDisconnected { device_id: peer_id });
+        // Only retire the peer if this exact connection is still the registered one. A
+        // superseded duplicate finishing its loop must never report a disconnect.
+        let retired = {
+            let mut links = self.active_conns.write().await;
+            let same = links
+                .get(&peer_id)
+                .map(|active| active.conn.stable_id() == conn.stable_id())
+                .unwrap_or(false);
+            if same {
+                links.remove(&peer_id);
+            }
+            same
+        };
+        if retired {
+            self.links
+                .mark_offline(&peer_id, Some("link closed".into()))
+                .await;
+            let _ = self.events_tx.send(BeamEvent::PeerDisconnected { device_id: peer_id });
+        }
         Ok(())
     }
 
@@ -1006,6 +1114,185 @@ impl TransportContext {
             },
         )
         .await
+    }
+}
+
+impl TransportContext {
+    async fn live_link(&self, device_id: &str) -> Option<Connection> {
+        let links = self.active_conns.read().await;
+        links
+            .get(device_id)
+            .filter(|active| active.conn.close_reason().is_none())
+            .map(|active| active.conn.clone())
+    }
+
+    /// Registers an authenticated connection, keeping exactly one link per peer.
+    ///
+    /// Returns `false` when a live link already exists and wins; the caller must then drop
+    /// the connection it just built. A simultaneous dial resolves to the connection opened
+    /// by the device with the smaller id, a choice both devices compute independently.
+    async fn adopt_link(&self, device_id: &str, conn: Connection, outgoing: bool) -> bool {
+        let mut links = self.active_conns.write().await;
+        if let Some(existing) = links.get(device_id) {
+            if existing.conn.close_reason().is_none() {
+                if existing.conn.stable_id() == conn.stable_id() {
+                    return true;
+                }
+                let prefer_outgoing = self.identity.device_id.as_str() < device_id;
+                let new_wins = if prefer_outgoing { outgoing } else { !outgoing };
+                if !new_wins {
+                    return false;
+                }
+                let superseded = existing.conn.clone();
+                links.insert(
+                    device_id.to_string(),
+                    ActiveLink {
+                        conn,
+                        outgoing,
+                        since: Instant::now(),
+                    },
+                );
+                drop(links);
+                superseded.close(0u32.into(), b"superseded link");
+                return true;
+            }
+            links.remove(device_id);
+        }
+        links.insert(
+            device_id.to_string(),
+            ActiveLink {
+                conn,
+                outgoing,
+                since: Instant::now(),
+            },
+        );
+        true
+    }
+
+    /// Measured round-trip time from the QUIC stack, not a guess.
+    fn measure_latency(&self, conn: &Connection) -> u64 {
+        conn.rtt().as_millis().clamp(1, 60_000) as u64
+    }
+
+    fn path_kind_for(&self, conn: &Connection) -> String {
+        let ip = conn.remote_address().ip();
+        if ip.is_loopback() {
+            "Loopback".into()
+        } else if is_local_address(ip) {
+            "Direct LAN".into()
+        } else {
+            "Relayed".into()
+        }
+    }
+
+    /// Owns reconnection for the whole process.
+    ///
+    /// One tick resolves due dials through the single-flight handshake; a slower beat
+    /// refreshes measured latency and retires links the transport has already given up on.
+    /// There is no fixed-interval "try everything" sweep any more.
+    pub fn spawn_link_supervisor(self: Arc<Self>) {
+        let ctx = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(250));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut beat = tokio::time::interval(Duration::from_secs(8));
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let peers = ctx.store.lock().await.state.peers.clone();
+                        for peer in &peers {
+                            ctx.links.seed(peer.device_id.clone()).await;
+                        }
+                        for device_id in ctx.links.due().await {
+                            let Some(peer) = peers.iter().find(|p| p.device_id == device_id).cloned() else {
+                                continue;
+                            };
+                            let ctx = ctx.clone();
+                            tokio::spawn(async move {
+                                // Failures are recorded in the link state machine, which
+                                // schedules the next attempt with backoff.
+                                let _ = ctx.connect_and_authenticate(&peer).await;
+                            });
+                        }
+                    }
+                    _ = beat.tick() => ctx.heartbeat_links().await,
+                }
+            }
+        });
+    }
+
+    async fn heartbeat_links(&self) {
+        let live: Vec<(String, Connection)> = self
+            .active_conns
+            .read()
+            .await
+            .iter()
+            .map(|(id, active)| (id.clone(), active.conn.clone()))
+            .collect();
+        for (device_id, conn) in live {
+            if conn.close_reason().is_some() {
+                let retired = {
+                    let mut links = self.active_conns.write().await;
+                    let same = links
+                        .get(&device_id)
+                        .map(|active| active.conn.stable_id() == conn.stable_id())
+                        .unwrap_or(false);
+                    if same {
+                        links.remove(&device_id);
+                    }
+                    same
+                };
+                if retired {
+                    self.links
+                        .mark_offline(&device_id, Some("transport closed".into()))
+                        .await;
+                    let _ = self
+                        .events_tx
+                        .send(BeamEvent::PeerDisconnected { device_id });
+                }
+                continue;
+            }
+            let latency_ms = self.measure_latency(&conn);
+            let path_kind = self.path_kind_for(&conn);
+            self.links
+                .note_latency(&device_id, latency_ms, path_kind)
+                .await;
+        }
+    }
+
+    /// User-initiated retry: drop the current link (if any) and dial immediately.
+    pub async fn force_reconnect(self: &Arc<Self>, device_id: &str) -> Result<()> {
+        let active = { self.active_conns.read().await.get(device_id).cloned() };
+        if let Some(active) = active {
+            active.conn.close(0u32.into(), b"manual reconnect");
+            self.active_conns.write().await.remove(device_id);
+        }
+        self.links.reset(device_id).await;
+        let peer = { self.store.lock().await.get_peer(device_id).cloned() };
+        let Some(peer) = peer else {
+            return Err(BeamError::PeerNotFound(device_id.to_string()));
+        };
+        self.connect_and_authenticate(&peer).await.map(|_| ())
+    }
+
+    pub async fn link_status(&self, device_id: &str) -> LinkStatus {
+        self.links.status(device_id).await
+    }
+
+    pub async fn link_statuses(&self) -> Vec<LinkStatus> {
+        self.links.statuses().await
+    }
+}
+
+fn is_local_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
     }
 }
 

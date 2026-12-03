@@ -1,6 +1,7 @@
 pub mod discovery;
 pub mod error;
 pub mod identity;
+pub mod link;
 pub mod media_server;
 pub mod storage;
 pub mod transport;
@@ -8,6 +9,7 @@ pub mod transport;
 use discovery::{local_ipv4_string, spawn_discovery, DiscoveredPeer};
 use error::Result;
 use identity::{DeviceIdentity, PairingPayload};
+use link::{LinkStatus, LinkSupervisor};
 use media_server::start_media_server;
 use quinn::Endpoint;
 use std::collections::HashMap;
@@ -62,9 +64,12 @@ impl BeamEngine {
             events_tx,
             active_conns: Arc::new(RwLock::new(HashMap::new())),
             pairing_tokens: Arc::new(Mutex::new(HashMap::new())),
+            links: LinkSupervisor::new(),
+            connect_gate: Default::default(),
         });
 
         ctx.clone().spawn_accept_loop();
+        ctx.clone().spawn_link_supervisor();
 
         spawn_discovery(
             identity.device_id.clone(),
@@ -73,6 +78,36 @@ impl BeamEngine {
             actual_media_port,
             discovered_tx.clone(),
         );
+
+        // A peer that reappears on the LAN (fresh DHCP lease, waking from sleep, switching
+        // networks) refreshes its stored address and lifts any backoff, so the reconnect is
+        // immediate instead of retrying against a stale IP until the window runs out.
+        let mut discovered_rx = discovered_tx.subscribe();
+        let ctx_discovery = ctx.clone();
+        tokio::spawn(async move {
+            while let Ok(found) = discovered_rx.recv().await {
+                {
+                    let mut store = ctx_discovery.store.lock().await;
+                    let idx = store
+                        .state
+                        .peers
+                        .iter()
+                        .position(|p| p.device_id == found.device_id);
+                    if let Some(idx) = idx {
+                        let peer = &mut store.state.peers[idx];
+                        if peer.last_ip != found.ip || peer.port != found.port {
+                            peer.last_ip = found.ip.clone();
+                            peer.port = found.port;
+                            let _ = store.save();
+                        }
+                    }
+                }
+                ctx_discovery
+                    .links
+                    .note_discovered(&found.device_id)
+                    .await;
+            }
+        });
 
         Ok(Self {
             ctx,
@@ -109,7 +144,33 @@ impl BeamEngine {
     }
 
     pub async fn is_peer_connected(&self, device_id: &str) -> bool {
-        self.ctx.active_conns.read().await.contains_key(device_id)
+        matches!(
+            self.ctx.active_conns.read().await.get(device_id),
+            Some(active) if active.conn.close_reason().is_none()
+        )
+    }
+
+    /// Full reconnect state for one peer, including the backoff countdown.
+    pub async fn link_status(&self, device_id: &str) -> LinkStatus {
+        self.ctx.link_status(device_id).await
+    }
+
+    pub async fn link_statuses(&self) -> Vec<LinkStatus> {
+        self.ctx.link_statuses().await
+    }
+
+    /// Drop the current link and dial again right away (user pressed retry).
+    pub async fn reconnect_peer(&self, device_id: &str) -> Result<()> {
+        self.ctx.force_reconnect(device_id).await
+    }
+
+    /// Pauses automatic reconnection, e.g. when the background daemon is switched off.
+    pub async fn set_reconnect_paused(&self, paused: bool) {
+        self.ctx.links.set_paused(paused).await;
+    }
+
+    pub fn subscribe_links(&self) -> broadcast::Receiver<LinkStatus> {
+        self.ctx.links.subscribe()
     }
 
     pub async fn list_transfers(&self) -> Vec<TransferRecord> {

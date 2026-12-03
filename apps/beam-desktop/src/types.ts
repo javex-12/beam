@@ -11,6 +11,20 @@ export interface PairingQrInfo {
   json: string;
 }
 
+export type LinkPhase = "idle" | "dialing" | "online" | "backoff" | "paused";
+
+/** Mirrors `beam_core::link::LinkStatus` — one source of truth for the reconnect UI. */
+export interface LinkStatus {
+  device_id: string;
+  phase: LinkPhase;
+  attempt: number;
+  retry_in_ms: number | null;
+  latency_ms: number;
+  path_kind: string;
+  last_error: string | null;
+  last_online_at: string | null;
+}
+
 export interface PeerView {
   device_id: string;
   device_name: string;
@@ -24,6 +38,7 @@ export interface PeerView {
   connected: boolean;
   latency_ms: number;
   path_kind: string;
+  link: LinkStatus;
 }
 
 export interface TransferRecord {

@@ -1,95 +1,249 @@
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    color-scheme: dark;
-    --bg-void: #040406;
-    --bg-island: #101014;
-    --bg-elevated: #17171D;
-    --bg-elevated-hover: #1E1E26;
-    --accent-signal: #00E599;
-    --text-primary: #F5F5F7;
-    --text-secondary: #8E8E93;
-    --text-muted: #52525A;
-  }
+@theme {
+  --color-ink: #08080a;
+  --color-ink-soft: #0c0c0f;
+  --color-panel: #101013;
+  --color-raise: #17171b;
+  --color-bone: #f1ece3;
+  --color-ash: #9a958b;
+  --color-faint: #757066;
+  --color-signal: #f0823f;
+  --color-live: #7fe0ac;
+  --color-alarm: #fb6a5f;
 
+  --font-display: ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
   html,
   body,
   #root {
     height: 100%;
     margin: 0;
-    background-color: #040406;
-    color: #F5F5F7;
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  body {
+    background-color: var(--color-ink);
+    color: var(--color-bone);
+    font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv05";
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-signal) 34%, transparent);
+    color: var(--color-bone);
+  }
+
+  :focus-visible {
+    outline: 1px solid var(--color-signal);
+    outline-offset: 2px;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  input {
+    font: inherit;
+    color: inherit;
   }
 }
 
-.font-mono-tabular {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+/* ── Surfaces ─────────────────────────────────────────────────────────────── */
+
+/* A warm, barely-there field so the black never reads as flat #000. */
+.app-field {
+  background:
+    radial-gradient(1100px 620px at 12% -10%, rgba(240, 130, 63, 0.055), transparent 62%),
+    radial-gradient(900px 700px at 92% 108%, rgba(127, 224, 172, 0.04), transparent 60%),
+    var(--color-ink);
+}
+
+.panel {
+  background: var(--color-panel);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  border-radius: 14px;
+}
+
+.panel-quiet {
+  background: rgba(255, 255, 255, 0.018);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 12px;
+}
+
+/* Specular rim: one hairline of light along the top edge, nothing else. */
+.panel-lit {
+  position: relative;
+  background: linear-gradient(180deg, #121216 0%, #0f0f12 100%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 18px 40px -24px rgba(0, 0, 0, 0.9);
+}
+
+.dock {
+  background: rgba(14, 14, 17, 0.86);
+  backdrop-filter: blur(22px) saturate(120%);
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.hairline {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+/* ── Type ─────────────────────────────────────────────────────────────────── */
+
+.label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-faint);
+}
+
+.tabular {
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-.heading-tight {
-  letter-spacing: -0.03em;
+.display {
+  font-family: var(--font-display);
+  letter-spacing: -0.028em;
+  font-weight: 400;
 }
 
-/* Spatial Floating Island with Top Specular Rim Light */
-.spatial-island {
-  background: linear-gradient(180deg, #131318 0%, #0E0E12 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 20px 50px rgba(0, 0, 0, 0.65);
-}
+/* ── Controls ─────────────────────────────────────────────────────────────── */
 
-/* Elevated Tonal Surface */
-.tonal-card {
-  background: #17171D;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-
-/* Uber Floating Telemetry Pill */
-.uber-pill {
-  background: rgba(12, 12, 16, 0.84);
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 12px 32px rgba(0, 0, 0, 0.55);
-}
-
-/* Spotify Frosted Glass Dock */
-.spotify-dock {
-  background: rgba(18, 18, 24, 0.82);
-  backdrop-filter: blur(24px);
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 16px 40px rgba(0, 0, 0, 0.7);
+  background: rgba(255, 255, 255, 0.035);
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+  cursor: pointer;
 }
 
-/* Cartographic / Radar Micro-Grid */
-.bg-radar-mesh {
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-  background-size: 32px 32px;
+.btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.14);
 }
+
+.btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--color-bone);
+  color: #0a0a0c;
+  border-color: transparent;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #fffaf1;
+  color: #0a0a0c;
+}
+
+.btn-signal {
+  background: var(--color-signal);
+  color: #160c05;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.btn-signal:hover:not(:disabled) {
+  background: #ff9457;
+  border-color: transparent;
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.04);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-ash);
+}
+
+/* ── Motion ───────────────────────────────────────────────────────────────── */
+
+@keyframes beam-sweep {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
+
+.beam-sweep {
+  animation: beam-sweep 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes beam-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.35);
+  }
+}
+
+.beam-breathe {
+  animation: beam-breathe 3.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beam-sweep,
+  .beam-breathe {
+    animation: none;
+  }
+}
+
+/* ── Scrollbars ───────────────────────────────────────────────────────────── */
 
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 99px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.2);
+  background-clip: content-box;
 }

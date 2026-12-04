@@ -57,6 +57,11 @@ export interface TransferRecord {
   timestamp: string;
 }
 
+export interface TransferSettings {
+  auto_accept: boolean;
+  downloads_dir: string;
+}
+
 export interface SharedFolder {
   id: string;
   name: string;

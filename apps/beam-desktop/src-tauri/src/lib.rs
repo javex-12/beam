@@ -39,6 +39,7 @@ struct CliArgs {
 struct AppState {
     engine: Arc<BeamEngine>,
     daemon_enabled: Arc<RwLock<bool>>,
+    data_dir: PathBuf,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -415,6 +416,102 @@ async fn set_daemon_enabled(state: State<'_, AppState>, enabled: bool) -> Result
     Ok(enabled)
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct TransferSettings {
+    auto_accept: bool,
+    downloads_dir: String,
+}
+
+#[tauri::command]
+async fn get_transfer_settings(state: State<'_, AppState>) -> Result<TransferSettings, String> {
+    Ok(TransferSettings {
+        auto_accept: state.engine.auto_accept().await,
+        downloads_dir: state.engine.downloads_dir().await.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+async fn set_auto_accept(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state
+        .engine
+        .set_auto_accept(enabled)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+async fn set_downloads_dir(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let dir = PathBuf::from(path.trim());
+    if dir.as_os_str().is_empty() {
+        return Err("Pick a folder first".into());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    state
+        .engine
+        .set_downloads_dir(dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(state
+        .engine
+        .downloads_dir()
+        .await
+        .to_string_lossy()
+        .to_string())
+}
+
+/// Opens the platform folder picker.
+///
+/// Folder selection is desktop-only in the dialog plugin: Android's storage access
+/// framework hands back a `content://` tree the media server and transfer engine cannot
+/// read as a path, so mobile returns `None` and the UI asks for a path instead of
+/// pretending the pick worked.
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+        let dialog_handle = app.clone();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            dialog_handle.dialog().file().blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        return Ok(picked
+            .and_then(|file| file.as_path().map(|path| path.to_string_lossy().to_string())));
+    }
+
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+/// Renames this device. The engine announces the new name on its next launch, so the
+/// caller is told to expect that (the identity file is what future runs read).
+#[tauri::command]
+async fn rename_device(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("A name is required".into());
+    }
+    if name.chars().count() > 40 {
+        return Err("Keep the name under 40 characters".into());
+    }
+
+    let path = state.data_dir.join("identity.json");
+    let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let mut identity: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    identity["device_name"] = serde_json::Value::String(name.to_string());
+
+    let tmp = state.data_dir.join("identity.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&identity).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(name.to_string())
+}
+
 #[tauri::command]
 fn is_context_menu_enabled() -> bool {
     windows_shell::is_context_menu_registered()
@@ -454,6 +551,7 @@ pub fn run() {
                 .data_dir
                 .clone()
                 .unwrap_or_else(|| default_data_dir(&app_handle, args.port));
+            let stored_data_dir = data_dir.clone();
             let downloads_dir = data_dir.join("downloads");
             let media_port = if args.media_port == 0 {
                 args.port.saturating_add(100)
@@ -478,6 +576,7 @@ pub fn run() {
             app.manage(AppState {
                 engine: engine.clone(),
                 daemon_enabled: Arc::new(RwLock::new(initial_daemon)),
+                data_dir: stored_data_dir.clone(),
             });
 
             // System Tray — there is no tray on mobile.
@@ -616,6 +715,11 @@ pub fn run() {
             set_daemon_enabled,
             is_context_menu_enabled,
             set_context_menu_enabled,
+            get_transfer_settings,
+            set_auto_accept,
+            set_downloads_dir,
+            pick_folder,
+            rename_device,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BEAM desktop");

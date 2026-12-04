@@ -1,86 +1,86 @@
-import { useEffect } from "react";
-import { motion, useSpring, useTransform } from "framer-motion";
-import type { LinkPhase } from "../types";
+import { useState } from "react";
+import { Check, Copy } from "lucide-react";
 
-/** A numeral that eases between values instead of snapping — telemetry, not a counter. */
-export function AnimatedNumber({
-  value,
-  decimals = 0,
-  className,
+/** The only toggle in the app: dark track with a lime knob, or orange track with a dark knob. */
+export function Switch({
+  checked,
+  onChange,
+  tone = "orange",
+  label,
 }: {
-  value: number;
-  decimals?: number;
-  className?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  tone?: "orange" | "lime";
+  label: string;
 }) {
-  const spring = useSpring(value, { stiffness: 110, damping: 22, mass: 0.5 });
-  useEffect(() => {
-    spring.set(Number.isFinite(value) ? value : 0);
-  }, [spring, value]);
-  const text = useTransform(spring, (latest) => latest.toFixed(decimals));
-  return <motion.span className={className}>{text}</motion.span>;
-}
+  const track = checked
+    ? tone === "lime"
+      ? "bg-[#141414]"
+      : "bg-beam"
+    : "bg-[#2b2b2b]";
+  const knob = checked
+    ? tone === "lime"
+      ? "bg-lime"
+      : "bg-[#141414]"
+    : "bg-[#7a766e]";
 
-const DOT_COLOR: Record<LinkPhase, string> = {
-  online: "bg-live",
-  dialing: "bg-signal",
-  backoff: "bg-signal/60",
-  paused: "bg-faint",
-  idle: "bg-faint",
-};
-
-export function StatusDot({ phase, size = 6 }: { phase: LinkPhase; size?: number }) {
-  const live = phase === "online";
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
-      {live && (
-        <span
-          className="absolute inset-0 rounded-full bg-live/60 beam-breathe"
-          aria-hidden="true"
-        />
-      )}
-      <span
-        className={`relative rounded-full ${DOT_COLOR[phase]}`}
-        style={{ width: size, height: size }}
-      />
-    </span>
-  );
-}
-
-/** Compact phase chip used on the beam rail and in the header. */
-export function PhaseChip({
-  phase,
-  children,
-}: {
-  phase: LinkPhase;
-  children: React.ReactNode;
-}) {
-  const tone =
-    phase === "online"
-      ? "border-live/30 text-live"
-      : phase === "dialing"
-        ? "border-signal/40 text-signal"
-        : "border-white/10 text-ash";
-  return (
-    <span
-      className={`inline-flex items-center gap-2 rounded-full border bg-ink/90 px-2.5 py-1 font-mono text-[10px] tracking-[0.08em] uppercase ${tone}`}
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative h-8 w-[54px] shrink-0 rounded-full p-1 transition-colors duration-200 ${track}`}
     >
-      <StatusDot phase={phase} size={5} />
-      {children}
-    </span>
+      <span
+        className={`block h-6 w-6 rounded-full transition-transform duration-200 ${knob}`}
+        style={{ transform: checked ? "translateX(22px)" : "translateX(0)" }}
+      />
+    </button>
   );
 }
 
-export function SectionLabel({
-  children,
-  aside,
-}: {
-  children: React.ReactNode;
-  aside?: React.ReactNode;
-}) {
+/** Copy-to-clipboard square used next to the IDs, the public key and the stream URL. */
+export function CopyButton({ value, label }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      return;
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
   return (
-    <div className="flex items-center justify-between">
-      <span className="label">{children}</span>
-      {aside}
-    </div>
+    <button
+      type="button"
+      onClick={copy}
+      aria-label={label ?? "Copy"}
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-card-2 text-ash transition-colors active:bg-[#2a2a2a]"
+    >
+      {copied ? (
+        <Check className="h-4 w-4 text-lime" strokeWidth={2.6} />
+      ) : (
+        <Copy className="h-4 w-4" strokeWidth={1.9} />
+      )}
+    </button>
+  );
+}
+
+/** Header pill: "Not connected" until a link is live. */
+export function StatusPill({ online, label }: { online: boolean; label: string }) {
+  return (
+    <span className="flex h-8 shrink-0 items-center gap-2 rounded-full bg-card px-3.5 text-[12.5px] font-medium text-ash">
+      <span
+        className={`h-2 w-2 rounded-full ${online ? "bg-lime" : "bg-[#8a867e]"}`}
+        aria-hidden="true"
+      />
+      {label}
+    </span>
   );
 }

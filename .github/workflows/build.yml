@@ -167,12 +167,12 @@ jobs:
       - name: Declare LAN, multicast and notification permissions
         run: node scripts/patch-android-manifest.mjs
 
-      # A debug APK is signed with the throwaway debug key, so it installs directly
-      # for testing. Release/signed builds come with a keystore in a later step.
-      # One APK per ABI (--split-per-abi) keeps each download small: app-arm64 for
-      # 64-bit phones, app-arm for the 32-bit ones. Maven Central rate-limits shared
-      # runner IPs (HTTP 429), so a dependency resolution failure is retried.
-      - name: Build the debug APKs
+      # A release build is ~10x smaller than a debug one (no debuginfo, stripped,
+      # optimised for size), and one universal APK carries both ABIs so a single file
+      # installs on 64-bit phones and on 32-bit Android Go handsets alike.
+      # Maven Central rate-limits shared runner IPs (HTTP 429), so a dependency
+      # resolution failure is retried.
+      - name: Build the universal release APK
         shell: bash
         working-directory: apps/beam-desktop
         run: |
@@ -180,7 +180,7 @@ jobs:
           status=1
           for attempt in 1 2 3; do
             echo "Android build attempt $attempt"
-            if pnpm tauri android build --debug --apk --split-per-abi --target aarch64 --target armv7 2>&1 | tee /tmp/android-build.log; then
+            if pnpm tauri android build --apk --target aarch64 --target armv7 2>&1 | tee /tmp/android-build.log; then
               status=0
               break
             fi
@@ -198,9 +198,41 @@ jobs:
           fi
           exit "$status"
 
+      # Tauri leaves the release build unsigned when no keystore is configured, so it
+      # gets aligned and signed here with a throwaway debug key — installable, and
+      # reproducible without hiding a real key in a public workflow.
+      - name: Sign the APK
+        shell: bash
+        working-directory: apps/beam-desktop
+        run: |
+          set -euo pipefail
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -n 1)
+          if [ -z "$unsigned" ]; then
+            echo "::error title=no apk::tauri produced no unsigned release APK"
+            find src-tauri/gen/android/app/build/outputs -name '*.apk' || true
+            exit 1
+          fi
+          echo "Signing $unsigned"
+          keystore="$RUNNER_TEMP/beam-debug.jks"
+          keytool -genkeypair -noprompt -keystore "$keystore" -storetype PKCS12 \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          "$build_tools/zipalign" -f -p 4 "$unsigned" "$RUNNER_TEMP/beam-aligned.apk"
+          "$build_tools/apksigner" sign --ks "$keystore" --ks-pass pass:android \
+            --key-pass pass:android --ks-key-alias androiddebugkey \
+            --out "$RUNNER_TEMP/BEAM-android.apk" "$RUNNER_TEMP/beam-aligned.apk"
+          "$build_tools/apksigner" verify "$RUNNER_TEMP/BEAM-android.apk"
+          mkdir -p dist-android
+          cp "$RUNNER_TEMP/BEAM-android.apk" dist-android/
+          echo "ABIs inside the APK:"
+          unzip -l dist-android/BEAM-android.apk | grep -E 'lib/[^/]+/' | awk '{ print $4 }' | cut -d/ -f2 | sort -u
+          ls -lh dist-android
+
       - uses: actions/upload-artifact@v4
         with:
           name: BEAM-android
           retention-days: 30
           if-no-files-found: error
-          path: apps/beam-desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: apps/beam-desktop/dist-android/*.apk

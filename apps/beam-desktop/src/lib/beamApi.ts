@@ -9,6 +9,7 @@ import type {
   PeerView,
   SharedFolder,
   TransferRecord,
+  TransferSettings,
 } from "../types";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -374,6 +375,34 @@ export const beamApi = {
   async removeSharedFolder(id: string): Promise<SharedFolder[]> {
     if (!isTauri()) return this.getSharedFolders();
     return invoke("remove_shared_folder", { id });
+  },
+
+  /** Native folder picker. `null` means this platform cannot hand back a usable path. */
+  async pickFolder(): Promise<string | null> {
+    if (!isTauri()) return null;
+    return invoke("pick_folder");
+  },
+
+  async renameDevice(name: string): Promise<string> {
+    if (!isTauri()) return name;
+    return invoke("rename_device", { name });
+  },
+
+  async getTransferSettings(): Promise<TransferSettings> {
+    if (!isTauri()) {
+      return { auto_accept: true, downloads_dir: "/Users/you/Downloads" };
+    }
+    return invoke("get_transfer_settings");
+  },
+
+  async setAutoAccept(enabled: boolean): Promise<boolean> {
+    if (!isTauri()) return enabled;
+    return invoke("set_auto_accept", { enabled });
+  },
+
+  async setDownloadsDir(path: string): Promise<string> {
+    if (!isTauri()) return path;
+    return invoke("set_downloads_dir", { path });
   },
 
   async getDaemonEnabled(): Promise<boolean> {

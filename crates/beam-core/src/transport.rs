@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::fs::OpenOptions;
@@ -267,7 +268,9 @@ pub struct TransportContext {
     pub endpoint: Endpoint,
     pub quic_port: u16,
     pub media_port: u16,
-    pub downloads_dir: PathBuf,
+    /// Live so "save received files to" applies to the next transfer, not the next launch.
+    pub downloads_dir: Arc<RwLock<PathBuf>>,
+    pub auto_accept: Arc<AtomicBool>,
     pub store: Arc<Mutex<StateStore>>,
     pub events_tx: broadcast::Sender<BeamEvent>,
     pub active_conns: Arc<RwLock<HashMap<String, ActiveLink>>>,
@@ -711,14 +714,21 @@ impl TransportContext {
                     return Ok(());
                 };
 
-                tokio::fs::create_dir_all(&self.downloads_dir).await?;
+                // Auto-accept off: the offer is declined instead of written to disk.
+                if !self.auto_accept.load(Ordering::Relaxed) {
+                    warn!("Declined {file_name}: auto-accept is off");
+                    return Ok(());
+                }
+
+                let downloads_dir = self.downloads_dir.read().await.clone();
+                tokio::fs::create_dir_all(&downloads_dir).await?;
                 let safe_name = PathBuf::from(&file_name)
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| format!("beam_{transfer_id}"));
-                let final_path = self.downloads_dir.join(&safe_name);
-                let part_path = self.downloads_dir.join(format!("{safe_name}.beampart"));
-                let meta_path = self.downloads_dir.join(format!("{safe_name}.beammeta"));
+                let final_path = downloads_dir.join(&safe_name);
+                let part_path = downloads_dir.join(format!("{safe_name}.beampart"));
+                let meta_path = downloads_dir.join(format!("{safe_name}.beammeta"));
 
                 let completed_chunks: Vec<u32> = if meta_path.exists() && part_path.exists() {
                     let raw = tokio::fs::read_to_string(&meta_path).await.unwrap_or_default();

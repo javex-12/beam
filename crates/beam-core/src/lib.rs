@@ -15,6 +15,7 @@ use quinn::Endpoint;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use storage::{SharedFolder, StateStore, TransferRecord, TrustedPeer};
@@ -38,6 +39,14 @@ impl BeamEngine {
     ) -> Result<Self> {
         let identity = DeviceIdentity::load_or_create(&data_dir, device_name)?;
         let store = StateStore::load_or_create(&data_dir)?;
+        // Preferences survive a restart; both are applied from the first transfer on.
+        let auto_accept = store.state.auto_accept;
+        let downloads_dir = store
+            .state
+            .downloads_dir
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or(downloads_dir);
         let initial_folders = store.state.shared_folders.clone();
         let shared_folders = Arc::new(RwLock::new(initial_folders));
 
@@ -59,7 +68,8 @@ impl BeamEngine {
             endpoint,
             quic_port: actual_quic_port,
             media_port: actual_media_port,
-            downloads_dir,
+            downloads_dir: Arc::new(RwLock::new(downloads_dir)),
+            auto_accept: Arc::new(AtomicBool::new(auto_accept)),
             store: Arc::new(Mutex::new(store)),
             events_tx,
             active_conns: Arc::new(RwLock::new(HashMap::new())),
@@ -167,6 +177,30 @@ impl BeamEngine {
     /// Pauses automatic reconnection, e.g. when the background daemon is switched off.
     pub async fn set_reconnect_paused(&self, paused: bool) {
         self.ctx.links.set_paused(paused).await;
+    }
+
+    /// Accept or decline file offers from paired devices, persisted for the next launch.
+    pub async fn set_auto_accept(&self, enabled: bool) -> Result<()> {
+        self.ctx.auto_accept.store(enabled, Ordering::Relaxed);
+        let mut store = self.ctx.store.lock().await;
+        store.state.auto_accept = enabled;
+        store.save()
+    }
+
+    pub async fn auto_accept(&self) -> bool {
+        self.ctx.auto_accept.load(Ordering::Relaxed)
+    }
+
+    pub async fn downloads_dir(&self) -> PathBuf {
+        self.ctx.downloads_dir.read().await.clone()
+    }
+
+    /// Move incoming files immediately, and remember the choice across restarts.
+    pub async fn set_downloads_dir(&self, dir: PathBuf) -> Result<()> {
+        *self.ctx.downloads_dir.write().await = dir.clone();
+        let mut store = self.ctx.store.lock().await;
+        store.state.downloads_dir = Some(dir.to_string_lossy().to_string());
+        store.save()
     }
 
     pub fn subscribe_links(&self) -> broadcast::Receiver<LinkStatus> {

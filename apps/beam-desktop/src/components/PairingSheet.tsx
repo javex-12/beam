@@ -5,13 +5,13 @@ import { QRCodeSVG } from "qrcode.react";
 import { beamApi } from "../lib/beamApi";
 import type { PairingQrInfo } from "../types";
 
-interface PairingModalProps {
+interface PairingSheetProps {
   open: boolean;
   onClose: () => void;
   onPaired: () => void;
 }
 
-export function PairingModal({ open, onClose, onPaired }: PairingModalProps) {
+export function PairingSheet({ open, onClose, onPaired }: PairingSheetProps) {
   const [qrInfo, setQrInfo] = useState<PairingQrInfo | null>(null);
   const [pasteInput, setPasteInput] = useState("");
   const [copied, setCopied] = useState(false);
@@ -35,14 +35,18 @@ export function PairingModal({ open, onClose, onPaired }: PairingModalProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const handleCopyUri = async () => {
+  const copyUri = async () => {
     if (!qrInfo) return;
-    await navigator.clipboard.writeText(qrInfo.uri);
+    try {
+      await navigator.clipboard.writeText(qrInfo.uri);
+    } catch {
+      return;
+    }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const handlePair = async () => {
+  const pair = async () => {
     if (!pasteInput.trim()) return;
     setLoading(true);
     setStatus(null);
@@ -52,7 +56,7 @@ export function PairingModal({ open, onClose, onPaired }: PairingModalProps) {
       setStatus(`Paired with ${peer.device_name}`);
       setPasteInput("");
       onPaired();
-      window.setTimeout(onClose, 800);
+      window.setTimeout(onClose, 900);
     } catch (err) {
       setError(true);
       setStatus(String(err));
@@ -68,98 +72,101 @@ export function PairingModal({ open, onClose, onPaired }: PairingModalProps) {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-4 backdrop-blur-[3px]"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-[3px] sm:items-center sm:p-4"
         >
           <motion.div
-            initial={{ opacity: 0, y: 10, scale: 0.99 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.99 }}
-            transition={{ type: "spring", stiffness: 340, damping: 30 }}
+            initial={{ opacity: 0, y: 24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 18 }}
+            transition={{ type: "spring", stiffness: 380, damping: 32 }}
             onClick={(event) => event.stopPropagation()}
-            className="panel-lit w-full max-w-[420px] p-6"
+            className="w-full max-w-[440px] rounded-t-[28px] bg-[#141414] p-5 pb-[max(env(safe-area-inset-bottom),20px)] ring-1 ring-white/[0.07] sm:rounded-[28px] sm:pb-5"
           >
-            <div className="flex items-start justify-between">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <span className="label">Pairing</span>
-                <h2 className="display mt-1.5 text-[23px] leading-tight text-bone">
-                  Trust once, forever
+                <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-faint">
+                  Pairing
+                </div>
+                <h2 className="mt-1 text-[24px] font-extrabold leading-tight tracking-[-0.04em] text-bone">
+                  Pair a device
                 </h2>
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-ash">
+                <p className="mt-1 text-[12.5px] leading-snug text-ash">
                   Scan the code on the other device, or paste its pairing link here.
                 </p>
               </div>
               <button
+                type="button"
                 onClick={onClose}
-                className="-mr-1 -mt-1 flex h-7 w-7 items-center justify-center rounded-[8px] text-faint hover:bg-white/[0.05] hover:text-bone"
                 aria-label="Close"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-card-2 text-ash"
               >
-                <X className="h-4 w-4" strokeWidth={1.8} />
+                <X className="h-4 w-4" strokeWidth={2.2} />
               </button>
             </div>
 
             {qrInfo && (
-              <div className="mt-5 flex flex-col items-center rounded-[12px] border border-white/[0.07] bg-white/[0.02] py-5">
-                <div className="rounded-[6px] bg-bone p-2.5">
+              <div className="mt-4 flex flex-col items-center">
+                <div className="rounded-[20px] bg-cream p-3">
                   <QRCodeSVG
                     value={qrInfo.uri}
-                    size={148}
-                    bgColor="#f1ece3"
-                    fgColor="#101013"
+                    size={150}
+                    bgColor="#efe6d6"
+                    fgColor="#141414"
                     level="M"
                   />
                 </div>
                 <button
-                  onClick={handleCopyUri}
-                  className="mt-3.5 flex items-center gap-1.5 tabular text-[10.5px] text-signal hover:underline"
+                  type="button"
+                  onClick={copyUri}
+                  className="mt-3 flex items-center gap-1.5 text-[12.5px] font-semibold text-beam"
                 >
                   {copied ? (
-                    <Check className="h-3 w-3" strokeWidth={2.4} />
+                    <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
                   ) : (
-                    <Copy className="h-3 w-3" strokeWidth={1.9} />
+                    <Copy className="h-3.5 w-3.5" strokeWidth={2} />
                   )}
                   {copied ? "Copied pairing link" : "Copy pairing link"}
                 </button>
               </div>
             )}
 
-            <div className="mt-5">
-              <label className="label" htmlFor="pairing-input">
+            <div className="mt-4">
+              <label
+                htmlFor="pairing-input"
+                className="text-[12px] font-bold text-faint"
+              >
                 Or paste a link
               </label>
-              <div className="mt-2 flex gap-2">
+              <div className="mt-1.5 flex gap-2">
                 <input
                   id="pairing-input"
                   value={pasteInput}
-                  onChange={(e) => setPasteInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handlePair();
+                  onChange={(event) => setPasteInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") pair();
                   }}
                   placeholder="beam://pair?data=…"
-                  className="h-9 flex-1 rounded-[9px] border border-white/[0.08] bg-white/[0.025] px-3 tabular text-[11.5px] text-bone placeholder:text-faint focus:border-signal/60 focus:outline-none"
+                  className="h-12 min-w-0 flex-1 rounded-[14px] bg-card-2 px-4 font-mono text-[12px] text-bone placeholder:text-faint focus:outline-none"
                 />
                 <button
-                  onClick={handlePair}
+                  type="button"
+                  onClick={pair}
                   disabled={loading || !pasteInput.trim()}
-                  className="btn btn-primary shrink-0"
+                  className="flex h-12 shrink-0 items-center gap-2 rounded-[14px] bg-beam px-4 text-[13.5px] font-bold text-[#141414] disabled:opacity-40"
                 >
-                  <Link2 className="h-3.5 w-3.5" strokeWidth={1.9} />
+                  <Link2 className="h-4 w-4" strokeWidth={2.2} />
                   {loading ? "Linking" : "Link"}
                 </button>
               </div>
-              <AnimatePresence>
-                {status && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -3 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    className={`mt-2 tabular text-[10.5px] ${error ? "text-alarm" : "text-live"}`}
-                  >
-                    {status}
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              {status && (
+                <div
+                  className={`mt-2 text-[12px] ${error ? "text-[#fb6a5f]" : "text-lime"}`}
+                >
+                  {status}
+                </div>
+              )}
             </div>
           </motion.div>
         </motion.div>

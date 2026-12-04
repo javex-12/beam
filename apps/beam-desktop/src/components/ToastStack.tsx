@@ -7,34 +7,31 @@ export interface Toast {
   tone?: "live" | "signal" | "alarm";
 }
 
-const TONE: Record<NonNullable<Toast["tone"]>, string> = {
-  live: "bg-live",
-  signal: "bg-signal",
-  alarm: "bg-alarm",
+const DOT: Record<NonNullable<Toast["tone"]>, string> = {
+  live: "bg-lime",
+  signal: "bg-beam",
+  alarm: "bg-[#fb6a5f]",
 };
 
 export function ToastStack({ toasts }: { toasts: Toast[] }) {
   return (
-    // On phones the stack clears the clipboard dock and the tab bar instead of covering them.
-    <div className="pointer-events-none fixed inset-x-4 bottom-[120px] z-40 flex flex-col gap-2 sm:inset-x-auto sm:right-6 sm:bottom-[74px] sm:w-[286px]">
+    <div className="pointer-events-none absolute inset-x-0 bottom-[104px] z-40 flex flex-col items-center gap-2 px-5">
       <AnimatePresence initial={false}>
         {toasts.map((toast) => (
           <motion.div
             key={toast.id}
             layout
-            initial={{ opacity: 0, x: 16 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: 16 }}
+            initial={{ opacity: 0, y: 12, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
             transition={{ type: "spring", stiffness: 420, damping: 34 }}
-            className="panel pointer-events-auto flex items-start gap-2.5 px-3.5 py-3 shadow-[0_18px_40px_-24px_rgba(0,0,0,0.9)]"
+            className="pointer-events-auto flex w-full max-w-[420px] items-start gap-3 rounded-[18px] bg-[#1c1c1c] px-4 py-3 ring-1 ring-white/[0.08]"
           >
-            <span
-              className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${TONE[toast.tone ?? "signal"]}`}
-            />
+            <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${DOT[toast.tone ?? "signal"]}`} />
             <div className="min-w-0">
-              <div className="truncate text-[12px] text-bone">{toast.title}</div>
+              <div className="truncate text-[13px] font-semibold text-bone">{toast.title}</div>
               {toast.body && (
-                <div className="truncate tabular text-[10.5px] text-faint">{toast.body}</div>
+                <div className="truncate text-[11.5px] text-ash">{toast.body}</div>
               )}
             </div>
           </motion.div>

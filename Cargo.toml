@@ -4,3 +4,12 @@ members = [
     "crates/beam-core",
     "apps/beam-desktop/src-tauri",
 ]
+
+# Android installs what CI ships, so size matters more than build time here: no debug
+# info, no dead code, and an optimiser tuned for footprint rather than raw speed.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

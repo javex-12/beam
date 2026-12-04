@@ -57,12 +57,35 @@ pub struct SharedFolder {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub peers: Vec<TrustedPeer>,
     pub transfers: Vec<TransferRecord>,
     pub shared_folders: Vec<SharedFolder>,
     pub daemon_enabled: bool,
+    /// Files offered by a paired device are accepted without a prompt unless this is off.
+    #[serde(default = "accept_by_default")]
+    pub auto_accept: bool,
+    /// Where received files land. `None` keeps the historic `<data_dir>/downloads`.
+    #[serde(default)]
+    pub downloads_dir: Option<String>,
+}
+
+fn accept_by_default() -> bool {
+    true
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        Self {
+            peers: Vec::new(),
+            transfers: Vec::new(),
+            shared_folders: Vec::new(),
+            daemon_enabled: true,
+            auto_accept: true,
+            downloads_dir: None,
+        }
+    }
 }
 
 pub struct StateStore {
@@ -132,5 +155,7 @@ fn default_state() -> PersistedState {
         transfers: Vec::new(),
         shared_folders: folders,
         daemon_enabled: true,
+        auto_accept: true,
+        downloads_dir: None,
     }
 }

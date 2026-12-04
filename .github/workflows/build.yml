@@ -132,8 +132,14 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # armv7 covers 32-bit phones (Android Go handsets such as the itel
+          # A50C run a 32-bit userland and refuse arm64-only APKs).
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - uses: swatinem/rust-cache@v2
+        with:
+          key: android
 
       - name: Install frontend dependencies
         working-directory: apps/beam-desktop
@@ -163,9 +169,10 @@ jobs:
 
       # A debug APK is signed with the throwaway debug key, so it installs directly
       # for testing. Release/signed builds come with a keystore in a later step.
-      # Maven Central rate-limits shared runner IPs (HTTP 429), so a dependency
-      # resolution failure is retried instead of failing the whole build.
-      - name: Build the debug APK
+      # One APK per ABI (--split-per-abi) keeps each download small: app-arm64 for
+      # 64-bit phones, app-arm for the 32-bit ones. Maven Central rate-limits shared
+      # runner IPs (HTTP 429), so a dependency resolution failure is retried.
+      - name: Build the debug APKs
         shell: bash
         working-directory: apps/beam-desktop
         run: |
@@ -173,7 +180,7 @@ jobs:
           status=1
           for attempt in 1 2 3; do
             echo "Android build attempt $attempt"
-            if pnpm tauri android build --debug --apk --target aarch64 2>&1 | tee /tmp/android-build.log; then
+            if pnpm tauri android build --debug --apk --split-per-abi --target aarch64 --target armv7 2>&1 | tee /tmp/android-build.log; then
               status=0
               break
             fi
@@ -193,7 +200,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BEAM-android-arm64
+          name: BEAM-android
           retention-days: 30
           if-no-files-found: error
           path: apps/beam-desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk

@@ -6,7 +6,8 @@ import { CopyButton } from "./ui";
 interface MediaScreenProps {
   identity: IdentityInfo | null;
   folders: SharedFolder[];
-  onAddFolder: (name: string, path: string) => Promise<void> | void;
+  /** Returns false when the folder could not be shared, so the form keeps its values. */
+  onAddFolder: (name: string, path: string) => Promise<boolean> | boolean;
   onRemoveFolder: (id: string) => Promise<void> | void;
   onPickFolder: () => Promise<string | null>;
 }
@@ -27,11 +28,14 @@ export function MediaScreen({
   const [name, setName] = useState("");
   const [typedPath, setTypedPath] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const streamUrl = `http://0.0.0.0:${identity?.media_port ?? 49252}/api/media/list`;
 
   const choose = async () => {
     setBusy(true);
+    setError(null);
     try {
       const picked = await onPickFolder();
       if (picked) {
@@ -43,6 +47,10 @@ export function MediaScreen({
         // tree the media server cannot read), so let the path be typed instead.
         setTypedPath(true);
       }
+    } catch (err) {
+      // A picker that throws used to leave the form silently unchanged.
+      setTypedPath(true);
+      setError(String(err));
     } finally {
       setBusy(false);
     }
@@ -51,11 +59,24 @@ export function MediaScreen({
   const canShare = path.trim().length > 0;
 
   const share = async () => {
-    if (!canShare) return;
-    await onAddFolder(name.trim() || baseName(path), path.trim());
-    setName("");
-    setPath("");
-    setTypedPath(false);
+    if (!canShare || sharing) return;
+    setSharing(true);
+    setError(null);
+    try {
+      const shared = await onAddFolder(name.trim() || baseName(path), path.trim());
+      if (!shared) {
+        // Keep what was typed so the folder can be fixed and shared again.
+        setError("That folder could not be shared.");
+        return;
+      }
+      setName("");
+      setPath("");
+      setTypedPath(false);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSharing(false);
+    }
   };
 
   return (
@@ -116,6 +137,11 @@ export function MediaScreen({
           </button>
           {busy && (
             <div className="mt-2 text-center text-[11.5px] text-[#7c7466]">Opening picker…</div>
+          )}
+          {error && (
+            <div className="mt-2 break-words text-center text-[11.5px] font-semibold leading-snug text-[#a33a2f]">
+              {error}
+            </div>
           )}
         </div>
       </div>

@@ -23,6 +23,8 @@ interface TransferScreenProps {
   onClipboard: () => void;
   onOpenFolders: () => void;
   onOpenPairing: () => void;
+  onReconnect: (peerId: string) => void;
+  onRetryTransfer: (transfer: TransferRecord) => void;
 }
 
 function Tile({
@@ -48,15 +50,22 @@ function Tile({
 
 function statusLine(peer: PeerView | null): string {
   if (!peer) return "Not connected";
-  switch (peer.link.phase) {
+  const { link } = peer;
+  const attempt = link.attempt > 0 ? ` · try ${link.attempt}` : "";
+  switch (link.phase) {
     case "online":
-      return `${peer.link.path_kind || "Direct"} · ${peer.link.latency_ms} ms`;
+      return `${link.path_kind || "Direct"} · ${link.latency_ms} ms`;
     case "dialing":
-      return "Connecting…";
-    case "backoff":
-      return "Reconnecting…";
+      return `Connecting${attempt}`;
+    case "backoff": {
+      const seconds =
+        link.retry_in_ms != null ? Math.max(1, Math.round(link.retry_in_ms / 1000)) : null;
+      return seconds != null
+        ? `Retrying in ${seconds}s${attempt}`
+        : `Retrying${attempt}`;
+    }
     case "paused":
-      return "Paused";
+      return "Auto-reconnect is off";
     default:
       return "Not connected";
   }
@@ -128,6 +137,8 @@ export function TransferScreen({
   onClipboard,
   onOpenFolders,
   onOpenPairing,
+  onReconnect,
+  onRetryTransfer,
 }: TransferScreenProps) {
   const active = useMemo(
     () =>
@@ -166,7 +177,9 @@ export function TransferScreen({
           <Tile icon={FolderOpen} label="Folders" onClick={onOpenFolders} />
         </div>
 
-        {recent.length > 0 && <RecentList transfers={recent} />}
+        {recent.length > 0 && (
+        <RecentList transfers={recent} onRetryTransfer={onRetryTransfer} />
+      )}
       </div>
     );
   }
@@ -188,6 +201,15 @@ export function TransferScreen({
             <div className="mt-2 text-[13px] font-semibold text-[#141414]/70">
               {statusLine(selectedPeer)}
             </div>
+            {selectedPeer.link.phase !== "online" && (
+              <button
+                type="button"
+                onClick={() => onReconnect(selectedPeer.device_id)}
+                className="mt-2 text-[12.5px] font-bold text-[#141414] underline decoration-[#141414]/40 underline-offset-2"
+              >
+                Reconnect now
+              </button>
+            )}
           </div>
           <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[20px] bg-[#141414]/[0.13]">
             <Smartphone className="h-6 w-6 text-[#141414]" strokeWidth={1.9} />
@@ -289,12 +311,20 @@ export function TransferScreen({
         </button>
       </div>
 
-      {recent.length > 0 && <RecentList transfers={recent} />}
+      {recent.length > 0 && (
+        <RecentList transfers={recent} onRetryTransfer={onRetryTransfer} />
+      )}
     </div>
   );
 }
 
-function RecentList({ transfers }: { transfers: TransferRecord[] }) {
+function RecentList({
+  transfers,
+  onRetryTransfer,
+}: {
+  transfers: TransferRecord[];
+  onRetryTransfer: (transfer: TransferRecord) => void;
+}) {
   return (
     <div className="space-y-2 pt-1">
       <div className="micro px-1 text-faint">Recent</div>
@@ -326,6 +356,22 @@ function RecentList({ transfers }: { transfers: TransferRecord[] }) {
             </div>
           </div>
           {transfer.status === "active" && <Progress transfer={transfer} />}
+          {transfer.status === "failed" && (
+            <div className="mt-1.5 flex items-start justify-between gap-3">
+              <div className="min-w-0 text-[11.5px] leading-snug text-[#fb6a5f]">
+                {transfer.error ?? "The transfer did not finish"}
+              </div>
+              {transfer.direction === "send" && transfer.local_path && (
+                <button
+                  type="button"
+                  onClick={() => onRetryTransfer(transfer)}
+                  className="shrink-0 rounded-full bg-card-2 px-3 py-1.5 text-[11.5px] font-bold text-bone"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ))}
     </div>

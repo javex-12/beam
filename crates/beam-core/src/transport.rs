@@ -784,9 +784,12 @@ impl TransportContext {
                     record: record.clone(),
                 });
 
-                // Wait for completion signal on this control offer stream
-                if let Ok(ControlMessage::TransferComplete { ok, .. }) = read_frame(recv).await {
-                    if ok {
+                // Wait for completion signal on this control offer stream. A sender that
+                // disappears mid-flight, or cancels, has to leave a failed record behind:
+                // otherwise the receiver keeps showing a progress bar over a dead link.
+                let mut failed: Option<String> = None;
+                match read_frame(recv).await {
+                    Ok(ControlMessage::TransferComplete { ok: true, .. }) => {
                         let actual_hash = compute_file_sha256(&part_path).await?;
                         if actual_hash != file_sha256 {
                             record.status = TransferStatus::Failed;
@@ -809,7 +812,9 @@ impl TransportContext {
                         record.bytes_transferred = file_size;
                         let mut store = self.store.lock().await;
                         store.upsert_transfer(record.clone())?;
-                        let _ = self.events_tx.send(BeamEvent::TransferUpdated { record });
+                        let _ = self.events_tx.send(BeamEvent::TransferUpdated {
+                            record: record.clone(),
+                        });
                         let _ = write_frame(
                             send,
                             &ControlMessage::TransferComplete {
@@ -819,6 +824,25 @@ impl TransportContext {
                         )
                         .await;
                     }
+                    Ok(ControlMessage::TransferComplete { ok: false, .. }) => {
+                        failed = Some("The sender cancelled the transfer".into());
+                    }
+                    Ok(_) => {
+                        failed =
+                            Some("The sender sent an unexpected reply instead of finishing".into());
+                    }
+                    Err(err) => {
+                        failed = Some(format!(
+                            "The sender went away before the file finished ({err})"
+                        ));
+                    }
+                }
+                if let Some(reason) = failed {
+                    record.status = TransferStatus::Failed;
+                    record.error = Some(reason);
+                    let mut store = self.store.lock().await;
+                    store.upsert_transfer(record.clone())?;
+                    let _ = self.events_tx.send(BeamEvent::TransferUpdated { record });
                 }
                 let _ = total_chunks;
             }
@@ -918,36 +942,11 @@ impl TransportContext {
         let file_sha256 = compute_file_sha256(&file_path).await?;
         let transfer_id = Uuid::new_v4().to_string();
 
-        let (mut offer_send, mut offer_recv) = conn
-            .open_bi()
-            .await
-            .map_err(|e| BeamError::Transport(e.to_string()))?;
-        offer_send
-            .write_all(&[0x02])
-            .await
-            .map_err(|e| BeamError::Transport(e.to_string()))?;
-        write_frame(
-            &mut offer_send,
-            &ControlMessage::TransferOffer {
-                transfer_id: transfer_id.clone(),
-                file_name: file_name.clone(),
-                file_size,
-                total_chunks,
-                file_sha256: file_sha256.clone(),
-            },
-        )
-        .await?;
-
-        let ControlMessage::TransferResumeAck {
-            completed_chunks, ..
-        } = read_frame(&mut offer_recv).await?
-        else {
-            return Err(BeamError::Transport("Expected TransferResumeAck".into()));
-        };
-
+        // The attempt is recorded before the offer goes out, so a device that declines
+        // or vanishes leaves a failed row the user can retry — instead of nothing at all.
         let mut record = TransferRecord {
             id: transfer_id.clone(),
-            file_name,
+            file_name: file_name.clone(),
             file_size,
             direction: TransferDirection::Send,
             peer_id: peer.device_id.clone(),
@@ -955,11 +954,53 @@ impl TransportContext {
             status: TransferStatus::Active,
             bytes_transferred: 0,
             speed_mbps: 0.0,
-            sha256: Some(file_sha256),
+            sha256: Some(file_sha256.clone()),
             local_path: file_path.to_string_lossy().to_string(),
             error: None,
             timestamp: Utc::now(),
         };
+
+        let offered: Result<(Vec<u32>, SendStream, RecvStream)> = async {
+            let (mut offer_send, mut offer_recv) = conn
+                .open_bi()
+                .await
+                .map_err(|e| BeamError::Transport(e.to_string()))?;
+            offer_send
+                .write_all(&[0x02])
+                .await
+                .map_err(|e| BeamError::Transport(e.to_string()))?;
+            write_frame(
+                &mut offer_send,
+                &ControlMessage::TransferOffer {
+                    transfer_id: transfer_id.clone(),
+                    file_name: file_name.clone(),
+                    file_size,
+                    total_chunks,
+                    file_sha256: file_sha256.clone(),
+                },
+            )
+            .await?;
+
+            let ControlMessage::TransferResumeAck {
+                completed_chunks, ..
+            } = read_frame(&mut offer_recv).await.map_err(|err| {
+                // The offer stream closing here means the peer never agreed to take the
+                // file, which on BEAM means auto-accept is off on the other device.
+                BeamError::Transport(format!(
+                    "The other device did not take the file ({err}) — its auto-accept may be off"
+                ))
+            })? else {
+                return Err(BeamError::Transport("Expected TransferResumeAck".into()));
+            };
+            Ok((completed_chunks, offer_send, offer_recv))
+        }
+        .await;
+
+        let (completed_chunks, mut offer_send, mut offer_recv) = match offered {
+            Ok(parts) => parts,
+            Err(err) => return self.fail_transfer(record, err).await,
+        };
+
         {
             let mut store = self.store.lock().await;
             store.upsert_transfer(record.clone())?;
@@ -1059,20 +1100,32 @@ impl TransportContext {
             }));
         }
 
-        for h in handles {
-            h.await.map_err(|e| BeamError::Transport(e.to_string()))??;
+        // Everything from here can fail on a live link: a chunk stream resets, the peer
+        // drops, the closing ack never arrives. Each of those has to end as a failed
+        // record with a reason, never as a bar frozen at 60%.
+        let finish: Result<()> = async {
+            for h in handles {
+                h.await.map_err(|e| BeamError::Transport(e.to_string()))??;
+            }
+
+            write_frame(
+                &mut offer_send,
+                &ControlMessage::TransferComplete {
+                    transfer_id,
+                    ok: true,
+                },
+            )
+            .await?;
+
+            let _ = read_frame(&mut offer_recv).await?;
+            Ok(())
         }
+        .await;
 
-        write_frame(
-            &mut offer_send,
-            &ControlMessage::TransferComplete {
-                transfer_id,
-                ok: true,
-            },
-        )
-        .await?;
-
-        let _ = read_frame(&mut offer_recv).await?;
+        if let Err(err) = finish {
+            record.bytes_transferred = *bytes_sent.lock().await;
+            return self.fail_transfer(record, err).await;
+        }
 
         let elapsed = start_time.elapsed().as_secs_f64().max(0.001);
         record.status = TransferStatus::Completed;
@@ -1087,6 +1140,25 @@ impl TransportContext {
         });
         info!("Completed sending {} at {:.2} MB/s", record.file_name, record.speed_mbps);
         Ok(record)
+    }
+
+    /// Persist a terminal failed record and hand the original error back to the caller.
+    async fn fail_transfer(
+        &self,
+        mut record: TransferRecord,
+        err: BeamError,
+    ) -> Result<TransferRecord> {
+        record.status = TransferStatus::Failed;
+        record.error = Some(match &err {
+            BeamError::Io(_) => format!("Could not read the file: {err}"),
+            other => other.to_string(),
+        });
+        {
+            let mut store = self.store.lock().await;
+            store.upsert_transfer(record.clone())?;
+        }
+        let _ = self.events_tx.send(BeamEvent::TransferUpdated { record });
+        Err(err)
     }
 
     pub async fn send_clipboard(

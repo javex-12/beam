@@ -274,4 +274,57 @@ mod tests {
         let received_bytes = tokio::fs::read(&received_path).await.unwrap();
         assert_eq!(received_bytes.len(), data.len());
     }
+
+    /// A declined offer has to end as a failed record the user can retry, and must not
+    /// write anything on the receiver. This used to be a toast that vanished.
+    #[tokio::test]
+    async fn declined_offer_is_a_failed_record_on_the_sender() {
+        let dir_a = tempdir().unwrap();
+        let dir_b = tempdir().unwrap();
+        let dl_a = dir_a.path().join("downloads");
+        let dl_b = dir_b.path().join("downloads");
+
+        let engine_a = BeamEngine::start(
+            dir_a.path().to_path_buf(),
+            dl_a.clone(),
+            0,
+            0,
+            Some("PC-A".into()),
+        )
+        .await
+        .unwrap();
+        let engine_b =
+            BeamEngine::start(dir_b.path().to_path_buf(), dl_b, 0, 0, Some("PC-B".into()))
+                .await
+                .unwrap();
+
+        // Auto-accept off means this device declines every offer it is given.
+        engine_a.set_auto_accept(false).await.unwrap();
+
+        let mut payload = engine_a.create_pairing_payload().await.unwrap();
+        payload.ip = "127.0.0.1".into();
+        let uri = payload.to_qr_uri().unwrap();
+        let paired = engine_b.pair_with_input(&uri).await.unwrap();
+
+        let sample = dir_b.path().join("declined.bin");
+        tokio::fs::write(&sample, vec![0x5Au8; 64 * 1024])
+            .await
+            .unwrap();
+
+        let sent = engine_b.send_file(&paired.device_id, sample).await;
+        assert!(sent.is_err(), "a declined offer must surface as an error");
+
+        let record = engine_b
+            .list_transfers()
+            .await
+            .into_iter()
+            .find(|rec| rec.file_name == "declined.bin")
+            .expect("the sender keeps the attempt as a record");
+        assert_eq!(record.status, storage::TransferStatus::Failed);
+        assert!(record.error.is_some(), "the failure carries a reason");
+        assert!(
+            !dl_a.join("declined.bin").exists(),
+            "nothing lands on disk when the offer is declined"
+        );
+    }
 }

@@ -34,6 +34,7 @@ export function App() {
   const [renaming, setRenaming] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [bootError, setBootError] = useState<string | null>(null);
 
   const [clipboardSync, setClipboardSync] = useState(
     () => typeof window === "undefined" || window.localStorage.getItem(CLIPBOARD_SYNC_KEY) !== "off"
@@ -61,29 +62,39 @@ export function App() {
     );
   }, []);
 
+  /** Everything the shell needs once; also the retry target when the engine is unreachable. */
+  const loadInitialState = useCallback(async () => {
+    const [id, list, transferList, folders, transferSettings] = await Promise.all([
+      beamApi.getLocalIdentity(),
+      beamApi.listPeers(),
+      beamApi.listTransfers(),
+      beamApi.getSharedFolders(),
+      beamApi.getTransferSettings(),
+    ]);
+    setIdentity(id);
+    setPeers(list);
+    setTransfers(transferList);
+    setSharedFolders(folders);
+    setAutoAccept(transferSettings.auto_accept);
+    setDownloadsDir(transferSettings.downloads_dir);
+    setSelectedPeerId((prev) => prev ?? list[0]?.device_id ?? null);
+    setBootError(null);
+  }, []);
+
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [id, list, transferList, folders, transferSettings] = await Promise.all([
-        beamApi.getLocalIdentity(),
-        beamApi.listPeers(),
-        beamApi.listTransfers(),
-        beamApi.getSharedFolders(),
-        beamApi.getTransferSettings(),
-      ]);
-      if (!alive) return;
-      setIdentity(id);
-      setPeers(list);
-      setTransfers(transferList);
-      setSharedFolders(folders);
-      setAutoAccept(transferSettings.auto_accept);
-      setDownloadsDir(transferSettings.downloads_dir);
-      setSelectedPeerId((prev) => prev ?? list[0]?.device_id ?? null);
+      try {
+        await loadInitialState();
+      } catch (error) {
+        // A failed invoke would otherwise leave a blank "no devices" screen forever.
+        if (alive) setBootError(String(error));
+      }
     })();
     return () => {
       alive = false;
     };
-  }, []);
+  }, [loadInitialState]);
 
   /** Link events are authoritative and arrive per transition — no polling, no flicker. */
   const applyLink = useCallback((status: LinkStatus) => {
@@ -118,10 +129,17 @@ export function App() {
           tone: "live",
         });
       }
-      if (record.status === "failed" && record.direction === "send") {
+      if (record.status === "failed") {
         pushToast({
-          title: `${record.file_name} did not arrive`,
-          body: record.error ?? "The other device declined or dropped",
+          title:
+            record.direction === "send"
+              ? `${record.file_name} did not arrive`
+              : `${record.file_name} did not finish`,
+          body:
+            record.error ??
+            (record.direction === "send"
+              ? "The other device declined or dropped"
+              : "The sender went away"),
           tone: "alarm",
         });
       }
@@ -189,13 +207,21 @@ export function App() {
       setPairingOpen(true);
       return;
     }
+    if (selectedPeer && selectedPeer.link.phase !== "online") {
+      pushToast({
+        title: `${selectedPeer.device_name} is not connected`,
+        body: "BEAM keeps redialling it in the background. Try again in a moment.",
+        tone: "alarm",
+      });
+      return;
+    }
     try {
       const paths = await beamApi.pickFiles();
       if (paths.length > 0) await beamApi.sendFiles(selectedPeerId, paths);
-    } catch (error) {
-      pushToast({ title: "Could not send those files", body: String(error), tone: "alarm" });
-    }
-  }, [selectedPeerId, pushToast]);
+          } catch (error) {
+        pushToast({ title: "Could not send those files", body: String(error), tone: "alarm" });
+      }
+  }, [selectedPeer, selectedPeerId, pushToast]);
 
   const handleDropFiles = useCallback(
     async (paths: string[]) => {
@@ -204,13 +230,51 @@ export function App() {
         pushToast({ title: "Pair a device first", tone: "signal" });
         return;
       }
+      if (selectedPeer && selectedPeer.link.phase !== "online") {
+        pushToast({
+          title: `${selectedPeer.device_name} is not connected`,
+          body: "The drop was held back instead of failing silently.",
+          tone: "alarm",
+        });
+        return;
+      }
       try {
         await beamApi.sendFiles(selectedPeerId, paths);
       } catch (error) {
         pushToast({ title: "Send failed", body: String(error), tone: "alarm" });
       }
     },
-    [selectedPeerId, pushToast]
+    [selectedPeer, selectedPeerId, pushToast]
+  );
+
+  /** Redial on demand, so a device stuck in backoff is never a dead end. */
+  const handleReconnect = useCallback(
+    async (peerId: string) => {
+      try {
+        await beamApi.reconnectPeer(peerId);
+        pushToast({ title: "Dialling again", body: "Redialling this device now", tone: "signal" });
+      } catch (error) {
+        pushToast({ title: "Could not reconnect", body: String(error), tone: "alarm" });
+      }
+    },
+    [pushToast]
+  );
+
+  /** Re-send a file that failed, from the path the engine still holds. */
+  const handleRetryTransfer = useCallback(
+    async (record: TransferRecord) => {
+      if (!record.local_path) {
+        pushToast({ title: "Nothing to retry", body: "The original file is gone", tone: "alarm" });
+        return;
+      }
+      try {
+        await beamApi.sendFiles(record.peer_id, [record.local_path]);
+        pushToast({ title: `Sending ${record.file_name} again`, tone: "signal" });
+      } catch (error) {
+        pushToast({ title: "Retry failed", body: String(error), tone: "alarm" });
+      }
+    },
+    [pushToast]
   );
 
   const handleClipboard = useCallback(async () => {
@@ -361,6 +425,27 @@ export function App() {
         </header>
 
         <main className="min-h-0 flex-1 overflow-y-auto px-5 pb-[132px]">
+          {bootError && (
+            <div className="mb-3 rounded-[22px] bg-card px-5 py-4 ring-1 ring-[#fb6a5f]/30">
+              <div className="text-[13.5px] font-bold text-bone">
+                The BEAM engine did not answer
+              </div>
+              <div className="mt-1 break-words text-[11.5px] leading-snug text-ash">
+                {bootError}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBootError(null);
+                  void loadInitialState().catch((error) => setBootError(String(error)));
+                }}
+                className="mt-3 h-9 rounded-full bg-beam px-4 text-[12.5px] font-bold text-[#141414]"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={activeNav}
@@ -380,6 +465,8 @@ export function App() {
                   onClipboard={handleClipboard}
                   onOpenFolders={() => setActiveNav("media")}
                   onOpenPairing={() => setPairingOpen(true)}
+                  onReconnect={handleReconnect}
+                  onRetryTransfer={handleRetryTransfer}
                 />
               )}
 
@@ -391,12 +478,14 @@ export function App() {
                   onAddFolder={async (name, path) => {
                     try {
                       setSharedFolders(await beamApi.addSharedFolder(name, path));
+                      return true;
                     } catch (error) {
                       pushToast({
                         title: "Could not share that folder",
                         body: String(error),
                         tone: "alarm",
                       });
+                      return false;
                     }
                   }}
                   onRemoveFolder={async (id) => {

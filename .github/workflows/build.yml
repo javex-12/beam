@@ -14,6 +14,11 @@ jobs:
   desktop:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    # macOS arm64 runners are often never handed out ("the job was not acquired by
+    # Runner of type hosted"), which red-crosses a run whose Android, Windows and Linux
+    # builds all succeeded. That leg is best effort: it still builds and uploads when a
+    # runner appears, and it no longer decides whether the run is green.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:

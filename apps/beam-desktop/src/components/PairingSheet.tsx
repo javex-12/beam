@@ -19,11 +19,26 @@ export function PairingSheet({ open, onClose, onPaired }: PairingSheetProps) {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const [qrFailed, setQrFailed] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     setStatus(null);
     setError(false);
-    beamApi.getPairingQr().then(setQrInfo).catch(() => {});
+    setQrFailed(false);
+    beamApi
+      .getPairingQr()
+      .then((info) => {
+        setQrInfo(info);
+        setQrFailed(false);
+      })
+      .catch(() => {
+        // No code to show is a real state, not a blank space: say so and keep the
+        // paste-a-link route working.
+        setQrInfo(null);
+        setQrFailed(true);
+      });
   }, [open]);
 
   useEffect(() => {
@@ -40,9 +55,12 @@ export function PairingSheet({ open, onClose, onPaired }: PairingSheetProps) {
     try {
       await navigator.clipboard.writeText(qrInfo.uri);
     } catch {
+      setCopyFailed(true);
+      window.setTimeout(() => setCopyFailed(false), 2200);
       return;
     }
     setCopied(true);
+    setCopyFailed(false);
     window.setTimeout(() => setCopied(false), 1800);
   };
 
@@ -127,8 +145,15 @@ export function PairingSheet({ open, onClose, onPaired }: PairingSheetProps) {
                   ) : (
                     <Copy className="h-3.5 w-3.5" strokeWidth={2} />
                   )}
-                  {copied ? "Copied pairing link" : "Copy pairing link"}
+                  {copied ? "Copied pairing link" : copyFailed ? "Could not copy" : "Copy pairing link"}
                 </button>
+              </div>
+            )}
+
+            {!qrInfo && qrFailed && (
+              <div className="mt-4 rounded-[16px] bg-card-2 px-4 py-3 text-[12px] leading-snug text-[#fb6a5f]">
+                Could not build this device's pairing code. Paste the other device's link below
+                instead.
               </div>
             )}
 

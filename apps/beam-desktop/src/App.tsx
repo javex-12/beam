@@ -83,6 +83,7 @@ export function App() {
 
   useEffect(() => {
     let alive = true;
+    void beamApi.ensureNotificationPermission();
     (async () => {
       try {
         await loadInitialState();

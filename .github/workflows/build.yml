@@ -169,8 +169,18 @@ jobs:
             exit $status
           fi
 
-      - name: Declare LAN, multicast and notification permissions
-        run: node scripts/patch-android-manifest.mjs
+      # Permissions, the keep-alive foreground service and the multicast lock. The two
+      # Java classes are copied into the generated project's source set here.
+      - name: Add LAN permissions and the background keep-alive
+        run: |
+          node scripts/patch-android-manifest.mjs
+          javac -version
+          sources=$(find apps/beam-desktop/src-tauri/gen/android/app/src/main/java/app/beam/keepalive -type f 2>/dev/null | wc -l)
+          echo "keep-alive sources copied: $sources"
+          if [ "$sources" -lt 2 ]; then
+            echo "::error title=keep-alive sources missing::the patch script did not land the Java sources"
+            exit 1
+          fi
 
       # A release build is ~10x smaller than a debug one (no debuginfo, stripped,
       # optimised for size), and one universal APK carries both ABIs so a single file

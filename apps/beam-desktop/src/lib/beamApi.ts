@@ -227,6 +227,21 @@ export const beamApi = {
     return isTauri();
   },
 
+  /**
+   * Android 13+ hides notifications until the user grants them, which silently swallowed
+   * the "transfer complete" notice. Ask once on boot; declining is not an error.
+   */
+  async ensureNotificationPermission(): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      const granted = await invoke<boolean>("plugin:notification|is_permission_granted");
+      if (granted) return;
+      await invoke("plugin:notification|request_permission");
+    } catch {
+      // Platforms without a runtime notification permission simply report nothing here.
+    }
+  },
+
   async getLocalIdentity(): Promise<IdentityInfo> {
     if (!isTauri()) {
       return {
